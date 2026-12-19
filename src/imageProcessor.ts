@@ -20,6 +20,33 @@ export function createSampleCanvas(sample: SampleId): HTMLCanvasElement {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 512, 512);
 
+  if (sample === 'basike') {
+    // Clean CAD blueprint preview of the Basike TWS oval case
+    ctx.fillStyle = '#0f131d';
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = 'rgba(99, 102, 241, 0.22)';
+    ctx.lineWidth = 1;
+    for (let g = 32; g < 512; g += 32) {
+      ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, 512); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(512, g); ctx.stroke();
+    }
+    ctx.fillStyle = '#1c1e22';
+    ctx.strokeStyle = '#6366f1';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(76, 136, 360, 232, 112);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#c4cad2';
+    ctx.font = '700 48px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('basike', 256, 266);
+    ctx.fillStyle = '#818cf8';
+    ctx.font = '600 16px ui-monospace, monospace';
+    ctx.fillText('CAD 3D • 6.8 × 3.1 × 4.3 cm', 256, 430);
+    return canvas;
+  }
+
   if (sample === 'star') {
     // Vibrant 3D-ready geometric star emblem on transparent background
     const cx = 256;

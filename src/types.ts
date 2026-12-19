@@ -1,10 +1,17 @@
-export type ConvertMode = 'multiView' | 'photoBox' | 'extrude' | 'relief' | 'lathe' | 'display';
+export type ConvertMode =
+  | 'basikeCode'
+  | 'multiView'
+  | 'photoBox'
+  | 'extrude'
+  | 'relief'
+  | 'lathe'
+  | 'display';
 export type BgCutMode = 'border' | 'none' | 'global';
 export type ScaleReference = 'none' | 'card' | 'phone' | 'can';
 export type DisplayStyle = 'frame' | 'box' | 'stand' | 'prism';
 export type MaterialPreset = 'original' | 'matte' | 'glossy' | 'metal';
 export type LightPreset = 'studio' | 'daylight' | 'dramatic' | 'neutral';
-export type SampleId = 'star' | 'bottle' | 'emblem' | 'poster';
+export type SampleId = 'basike' | 'star' | 'bottle' | 'emblem' | 'poster';
 export type BoxViewSide = 'right' | 'left';
 
 export type PhotoRole =
@@ -59,6 +66,11 @@ export interface StudioState {
   lockAspect: boolean;
   imageAspect: number;
   scaleRef: ScaleReference;
+  // Procedural CAD Basike 3D Case mode
+  basikeLidOpenDeg: number;
+  basikeBodyColor: string;
+  basikeLogoColor: string;
+  basikeBrandText: string;
   // Multi-View 3D Volume mode
   multiViewResolution: number;
   multiViewSmooth: number;

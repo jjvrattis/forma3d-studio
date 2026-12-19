@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildProceduralBasikeCase } from './basikeModel';
 import { extractLatheProfile, extractShapesFromMask, processImage2D } from './imageProcessor';
 import { buildMultiViewVolumeGeometry, createBumpCanvasFromAtlas } from './multiViewBuilder';
 import { extractPerspectiveBoxTextures } from './perspectiveBox';
@@ -106,7 +107,39 @@ export function build3DObject(
   const getFlatCanvas = (photo: PhotoItem): HTMLCanvasElement =>
     getProcessedPhoto(photo).textureCanvas;
 
-  if (state.mode === 'multiView') {
+  if (state.mode === 'basikeCode') {
+    const cad = buildProceduralBasikeCase({
+      widthM,
+      heightM,
+      depthM,
+      bodyColor: state.basikeBodyColor,
+      logoColor: state.basikeLogoColor,
+      brandText: state.basikeBrandText,
+      lidOpenDeg: state.basikeLidOpenDeg,
+      roughness: state.roughness,
+      metalness: state.metalness,
+      highDetail: !state.ecoMode,
+    });
+    group.add(cad.group);
+    let tri = 0;
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const g = obj.geometry;
+        tri += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+      }
+    });
+    return {
+      group,
+      triangleCount: Math.round(tri),
+      usedPhotos: 5,
+      dispose: () => {
+        cad.dispose();
+        geometries.forEach((g) => g.dispose());
+        materials.forEach((m) => m.dispose());
+        extraTextures.forEach((t) => t.dispose());
+      },
+    };
+  } else if (state.mode === 'multiView') {
     // Flagship Multi-Photo 3D Reconstruction: carves 3D Visual Hull from ALL photos & packs N-photo Atlas!
     const mv = buildMultiViewVolumeGeometry(
       photos,

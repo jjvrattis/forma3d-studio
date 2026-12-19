@@ -19,13 +19,16 @@
         </div>
 
         <nav class="mode-tabs" aria-label="Modo de conversão 2D para 3D">
+          <button type="button" class="mode-btn is-active" data-mode="basikeCode" aria-pressed="true" title="Case Basike recriado em CAD 3D puro via código a partir das 5 fotos">
+            🎧 Basike 3D (Código)
+          </button>
           <button type="button" class="mode-btn" data-mode="multiView" aria-pressed="false" title="Esculpe o volume 3D real cruzando todas as fotos enviadas">
-            Volume 3D (Multi-Foto)
+            Volume 3D
           </button>
           <button type="button" class="mode-btn" data-mode="photoBox" aria-pressed="false">
-            Caixa 3D (Foto)
+            Caixa 3D
           </button>
-          <button type="button" class="mode-btn is-active" data-mode="extrude" aria-pressed="true">
+          <button type="button" class="mode-btn" data-mode="extrude" aria-pressed="false">
             Extrusão 3D
           </button>
           <button type="button" class="mode-btn" data-mode="relief" aria-pressed="false">
@@ -78,10 +81,10 @@
             <div class="preset-block">
               <span class="mini-label">Ou teste com um exemplo:</span>
               <div class="preset-grid">
+                <button type="button" class="chip-btn" data-sample="basike">🎧 Case Basike</button>
                 <button type="button" class="chip-btn" data-sample="star">★ Logo 2D</button>
                 <button type="button" class="chip-btn" data-sample="bottle">🍾 Garrafa</button>
                 <button type="button" class="chip-btn" data-sample="emblem">🛡 Relevo</button>
-                <button type="button" class="chip-btn" data-sample="poster">🖼 Produto</button>
               </div>
             </div>
           </section>
@@ -201,6 +204,31 @@
             <h2 class="section-title">3. Forma 3D</h2>
 
             <!-- Mode-specific controls -->
+            <div class="control-stack" id="mode-controls-basikeCode">
+              <p class="helper-note">
+                <strong>CAD 3D Paramétrico (via código):</strong> recriado a partir das 5 vistas do case <strong>Basike</strong> com divisória real, entalhe frontal, dobradiça traseira, porta <strong>USB-C 3D</strong>, berço interno com pinos dourados e escala real (<code>6.8 × 3.1 × 4.3 cm</code>).
+              </p>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="basike-lid">Abrir tampa (ver interior)</label>
+                  <output id="basike-lid-val" for="basike-lid">0°</output>
+                </div>
+                <input type="range" id="basike-lid" min="0" max="85" step="1" value="0" />
+              </div>
+              <div class="color-row">
+                <label for="basike-body-color">Cor do case (fosco)</label>
+                <input type="color" id="basike-body-color" value="#1c1e22" />
+              </div>
+              <div class="color-row">
+                <label for="basike-logo-color">Cor do logo silkscreen</label>
+                <input type="color" id="basike-logo-color" value="#c4cad2" />
+              </div>
+              <div class="num-field">
+                <label for="basike-brand-text">Marca gravada (topo &amp; traseira)</label>
+                <input type="text" id="basike-brand-text" value="basike" maxlength="18" />
+              </div>
+            </div>
+
             <div class="control-stack" id="mode-controls-multiView" hidden>
               <p class="helper-note">
                 <strong>Escultura Volumétrica (Visual Hull):</strong> cruza as silhuetas de <strong>todas as fotos enviadas</strong> (Frente, Lados, Verso, Topo, 360°) para esculpir o volume 3D real e projetar cada foto no seu ângulo.
@@ -229,7 +257,7 @@
               </div>
             </div>
 
-            <div class="control-stack" id="mode-controls-extrude">
+            <div class="control-stack" id="mode-controls-extrude" hidden>
               <div class="slider-row">
                 <div class="slider-label">
                   <label for="extrude-bevel">Chanfro / Borda (Bevel)</label>

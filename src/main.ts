@@ -50,19 +50,23 @@ const ROLE_OPTIONS: { value: PhotoRole; label: string }[] = [
 ];
 
 const state: StudioState = {
-  mode: 'extrude',
+  mode: 'basikeCode',
   ecoMode: true,
   bgCutMode: 'border',
   bgTolerance: 24,
   edgeErode: 1,
   fillConvexHull: false,
   invertMask: false,
-  widthCm: 20,
-  heightCm: 20,
-  depthCm: 14,
+  widthCm: 6.8,
+  heightCm: 3.1,
+  depthCm: 4.3,
   lockAspect: true,
   imageAspect: 1,
-  scaleRef: 'phone',
+  scaleRef: 'card',
+  basikeLidOpenDeg: 0,
+  basikeBodyColor: '#1c1e22',
+  basikeLogoColor: '#c4cad2',
+  basikeBrandText: 'basike',
   multiViewResolution: 56,
   multiViewSmooth: 3,
   extrudeBevelCm: 0.25,
@@ -79,8 +83,8 @@ const state: StudioState = {
   surfaceDetail: 0.05,
   autoSideColor: true,
   sideColor: '#e2e8f0',
-  roughness: 0.78,
-  metalness: 0.0,
+  roughness: 0.48,
+  metalness: 0.04,
   lightPreset: 'studio',
 };
 
@@ -130,6 +134,12 @@ const mvResInput = document.getElementById('mv-res') as HTMLInputElement;
 const mvResVal = document.getElementById('mv-res-val') as HTMLOutputElement;
 const mvSmoothInput = document.getElementById('mv-smooth') as HTMLInputElement;
 const mvSmoothVal = document.getElementById('mv-smooth-val') as HTMLOutputElement;
+
+const basikeLidInput = document.getElementById('basike-lid') as HTMLInputElement;
+const basikeLidVal = document.getElementById('basike-lid-val') as HTMLOutputElement;
+const basikeBodyColorInput = document.getElementById('basike-body-color') as HTMLInputElement;
+const basikeLogoColorInput = document.getElementById('basike-logo-color') as HTMLInputElement;
+const basikeBrandTextInput = document.getElementById('basike-brand-text') as HTMLInputElement;
 
 const extrudeBevelInput = document.getElementById('extrude-bevel') as HTMLInputElement;
 const extrudeBevelVal = document.getElementById('extrude-bevel-val') as HTMLOutputElement;
@@ -463,7 +473,8 @@ function rebuildAll(reprocessImage = true, autoFrame = false): void {
       state.lockAspect &&
       state.mode !== 'lathe' &&
       state.mode !== 'photoBox' &&
-      state.mode !== 'multiView'
+      state.mode !== 'multiView' &&
+      state.mode !== 'basikeCode'
     ) {
       state.heightCm = Math.max(1, Number((state.widthCm / state.imageAspect).toFixed(1)));
       dimHeightInput.value = String(state.heightCm);
@@ -479,9 +490,11 @@ function rebuildAll(reprocessImage = true, autoFrame = false): void {
   viewport.setScaleReference(buildScaleReference(state.scaleRef, state.widthCm));
   updateScaleReadout();
   const photoUsage =
-    photos.length > 1
-      ? ` • Usando ${built.usedPhotos} de ${photos.length} fotos`
-      : ' • 1 foto';
+    state.mode === 'basikeCode'
+      ? ' • CAD 3D via Código (5 vistas Basike)'
+      : photos.length > 1
+        ? ` • Usando ${built.usedPhotos} de ${photos.length} fotos`
+        : ' • 1 foto';
   meshStatsEl.textContent = `${built.triangleCount.toLocaleString('pt-BR')} triângulos${photoUsage} • ${
     state.ecoMode ? 'Modo Leve HD' : 'Ultra Qualidade'
   }`;
@@ -504,6 +517,7 @@ function switchMode(mode: ConvertMode): void {
   });
 
   const sections: Record<ConvertMode, string> = {
+    basikeCode: 'mode-controls-basikeCode',
     multiView: 'mode-controls-multiView',
     photoBox: 'mode-controls-photoBox',
     extrude: 'mode-controls-extrude',
@@ -585,7 +599,11 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
     // When 2+ photos are present, auto-classify orthogonal views & true 3D proportions!
     if (photos.length >= 2 && state.mode !== 'photoBox') {
       autoClassifyAndProportionMultiView();
-      if (state.mode === 'extrude' || state.mode === 'relief') {
+      if (
+        state.mode === 'extrude' ||
+        state.mode === 'relief' ||
+        state.mode === 'basikeCode'
+      ) {
         switchMode('multiView');
       } else {
         rebuildAll(false, true);
@@ -600,6 +618,12 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
     const active = getActivePhoto();
     const aspect = active.rawCanvas.width / active.rawCanvas.height;
     state.imageAspect = aspect;
+
+    if (state.mode === 'basikeCode') {
+      switchMode('extrude');
+      showToast(`Foto "${validFiles[0].name}" convertida em 3D!`);
+      return;
+    }
 
     if (state.mode === 'photoBox') {
       applyBoxAutoProportions();
@@ -622,6 +646,7 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
 
 function loadSample(sample: SampleId): void {
   const sampleNames: Record<SampleId, string> = {
+    basike: 'Blueprint Case Basike',
     star: 'Logo Estrela 2D',
     bottle: 'Garrafa (Perfil)',
     emblem: 'Medalha Relevo',
@@ -634,6 +659,29 @@ function loadSample(sample: SampleId): void {
   isSampleOnly = true;
   syncActivePhotoBoxUI();
   renderPhotoGallery();
+
+  if (sample === 'basike') {
+    state.widthCm = 6.8;
+    state.heightCm = 3.1;
+    state.depthCm = 4.3;
+    state.roughness = 0.48;
+    state.metalness = 0.04;
+    state.scaleRef = 'card';
+    dimWidthInput.value = '6.8';
+    dimHeightInput.value = '3.1';
+    dimDepthInput.value = '4.3';
+    matRoughnessInput.value = '0.48';
+    matRoughnessVal.textContent = '0.48';
+    matMetalnessInput.value = '0.04';
+    matMetalnessVal.textContent = '0.04';
+    scaleRefSelect.value = 'card';
+    state.bgCutMode = 'none';
+    bgCutModeSelect.value = 'none';
+    rebuildAll(true, false);
+    switchMode('basikeCode');
+    showToast('Case Basike 3D (recriado via código) carregado!');
+    return;
+  }
 
   state.imageAspect = 1;
   state.widthCm = sample === 'bottle' ? 8 : 20;
@@ -748,6 +796,25 @@ invertMaskInput.addEventListener('change', () => {
   scheduleRebuild(true);
 });
 
+// Procedural Basike 3D CAD controls
+basikeLidInput.addEventListener('input', () => {
+  state.basikeLidOpenDeg = Number(basikeLidInput.value);
+  basikeLidVal.textContent = `${state.basikeLidOpenDeg}°`;
+  scheduleRebuild(false);
+});
+basikeBodyColorInput.addEventListener('input', () => {
+  state.basikeBodyColor = basikeBodyColorInput.value;
+  scheduleRebuild(false);
+});
+basikeLogoColorInput.addEventListener('input', () => {
+  state.basikeLogoColor = basikeLogoColorInput.value;
+  scheduleRebuild(false);
+});
+basikeBrandTextInput.addEventListener('input', () => {
+  state.basikeBrandText = basikeBrandTextInput.value || ' ';
+  scheduleRebuild(false);
+});
+
 // Multi-View 3D Volume controls
 mvResInput.addEventListener('input', () => {
   state.multiViewResolution = Number(mvResInput.value);
@@ -854,7 +921,11 @@ dimWidthInput.addEventListener('input', () => {
   const val = Math.max(1, Math.min(500, Number(dimWidthInput.value) || 1));
   state.widthCm = val;
   if (state.lockAspect) {
-    if (state.mode === 'multiView' || state.mode === 'photoBox') {
+    if (
+      state.mode === 'multiView' ||
+      state.mode === 'photoBox' ||
+      state.mode === 'basikeCode'
+    ) {
       const ratio = val / prevW;
       state.heightCm = Math.max(0.5, Number((state.heightCm * ratio).toFixed(1)));
       state.depthCm = Math.max(0.5, Number((state.depthCm * ratio).toFixed(1)));
@@ -872,7 +943,11 @@ dimHeightInput.addEventListener('input', () => {
   const val = Math.max(1, Math.min(500, Number(dimHeightInput.value) || 1));
   state.heightCm = val;
   if (state.lockAspect) {
-    if (state.mode === 'multiView' || state.mode === 'photoBox') {
+    if (
+      state.mode === 'multiView' ||
+      state.mode === 'photoBox' ||
+      state.mode === 'basikeCode'
+    ) {
       const ratio = val / prevH;
       state.widthCm = Math.max(0.5, Number((state.widthCm * ratio).toFixed(1)));
       state.depthCm = Math.max(0.5, Number((state.depthCm * ratio).toFixed(1)));
@@ -1187,5 +1262,5 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   });
 }
 
-// Initial build with default Star 2D sample
-loadSample('star');
+// Initial build with the code-recreated Basike 3D charging case!
+loadSample('basike');
