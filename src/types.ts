@@ -1,4 +1,4 @@
-export type ConvertMode = 'extrude' | 'photoBox' | 'relief' | 'lathe' | 'display';
+export type ConvertMode = 'multiView' | 'photoBox' | 'extrude' | 'relief' | 'lathe' | 'display';
 export type BgCutMode = 'border' | 'none' | 'global';
 export type ScaleReference = 'none' | 'card' | 'phone' | 'can';
 export type DisplayStyle = 'frame' | 'box' | 'stand' | 'prism';
@@ -11,8 +11,8 @@ export type PhotoRole =
   | 'auto34Right'
   | 'auto34Left'
   | 'front'
-  | 'back'
   | 'right'
+  | 'back'
   | 'left'
   | 'top'
   | 'bottom'
@@ -58,6 +58,9 @@ export interface StudioState {
   lockAspect: boolean;
   imageAspect: number;
   scaleRef: ScaleReference;
+  // Multi-View 3D Volume mode
+  multiViewResolution: number;
+  multiViewSmooth: number;
   // Mode-specific geometry
   extrudeBevelCm: number;
   extrudeSmooth: number;
@@ -72,6 +75,7 @@ export interface StudioState {
   boxAutoProportioned: boolean;
   // Material & Lighting
   materialPreset: MaterialPreset;
+  surfaceDetail: number;
   autoSideColor: boolean;
   sideColor: string;
   roughness: number;

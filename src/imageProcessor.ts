@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { computeConvexHull, fillPolygonMask } from './perspectiveBox';
 import type { BgCutMode, ProcessedImage2D, SampleId } from './types';
 
-const MAX_TEXTURE_SIZE = 1024;
-const MASK_GRID_SIZE = 140;
+const MAX_TEXTURE_SIZE = 1536;
+const MASK_GRID_SIZE = 148;
 
 export interface Point2D {
   x: number;

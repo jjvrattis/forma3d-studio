@@ -33,15 +33,15 @@ import type {
 } from './types';
 
 const ROLE_OPTIONS: { value: PhotoRole; label: string }[] = [
-  { value: 'auto34Right', label: '3/4 Direita (Frente+Dir+Topo)' },
-  { value: 'auto34Left', label: '3/4 Esquerda (Frente+Esq+Topo)' },
-  { value: 'front', label: 'Frente (plana)' },
-  { value: 'back', label: 'Verso (plano)' },
-  { value: 'right', label: 'Lateral Direita' },
-  { value: 'left', label: 'Lateral Esquerda' },
-  { value: 'top', label: 'Topo' },
-  { value: 'bottom', label: 'Base / Fundo' },
-  { value: 'extra', label: 'Extra / 360°' },
+  { value: 'front', label: '0° Frente' },
+  { value: 'right', label: '90° Lateral Direita' },
+  { value: 'back', label: '180° Verso' },
+  { value: 'left', label: '270° Lateral Esquerda' },
+  { value: 'top', label: 'Topo (+Y)' },
+  { value: 'bottom', label: 'Base (-Y)' },
+  { value: 'auto34Right', label: '3/4 Direita (Caixa 3 faces)' },
+  { value: 'auto34Left', label: '3/4 Esquerda (Caixa 3 faces)' },
+  { value: 'extra', label: 'Ângulo 360° Auto' },
 ];
 
 const state: StudioState = {
@@ -54,25 +54,28 @@ const state: StudioState = {
   invertMask: false,
   widthCm: 20,
   heightCm: 20,
-  depthCm: 3,
+  depthCm: 14,
   lockAspect: true,
   imageAspect: 1,
   scaleRef: 'phone',
+  multiViewResolution: 56,
+  multiViewSmooth: 3,
   extrudeBevelCm: 0.25,
   extrudeSmooth: 2,
   reliefResolution: 96,
   reliefBlur: 1,
   reliefInvert: false,
-  latheSegments: 40,
+  latheSegments: 48,
   displayStyle: 'frame',
   boxViewSide: 'right',
   boxCage: defaultBoxCage('right'),
   boxAutoProportioned: false,
   materialPreset: 'original',
+  surfaceDetail: 0.35,
   autoSideColor: true,
   sideColor: '#e2e8f0',
-  roughness: 0.35,
-  metalness: 0.15,
+  roughness: 0.32,
+  metalness: 0.12,
   lightPreset: 'studio',
 };
 
@@ -118,6 +121,11 @@ const dimDepthInput = document.getElementById('dim-depth') as HTMLInputElement;
 const lockAspectInput = document.getElementById('lock-aspect') as HTMLInputElement;
 const scaleRefSelect = document.getElementById('scale-ref') as HTMLSelectElement;
 
+const mvResInput = document.getElementById('mv-res') as HTMLInputElement;
+const mvResVal = document.getElementById('mv-res-val') as HTMLOutputElement;
+const mvSmoothInput = document.getElementById('mv-smooth') as HTMLInputElement;
+const mvSmoothVal = document.getElementById('mv-smooth-val') as HTMLOutputElement;
+
 const extrudeBevelInput = document.getElementById('extrude-bevel') as HTMLInputElement;
 const extrudeBevelVal = document.getElementById('extrude-bevel-val') as HTMLOutputElement;
 const extrudeSmoothInput = document.getElementById('extrude-smooth') as HTMLInputElement;
@@ -134,6 +142,8 @@ const latheSegmentsVal = document.getElementById('lathe-segments-val') as HTMLOu
 const displayStyleSelect = document.getElementById('display-style') as HTMLSelectElement;
 
 const sideColorInput = document.getElementById('side-color') as HTMLInputElement;
+const matDetailInput = document.getElementById('mat-detail') as HTMLInputElement;
+const matDetailVal = document.getElementById('mat-detail-val') as HTMLOutputElement;
 const matRoughnessInput = document.getElementById('mat-roughness') as HTMLInputElement;
 const matRoughnessVal = document.getElementById('mat-roughness-val') as HTMLOutputElement;
 const matMetalnessInput = document.getElementById('mat-metalness') as HTMLInputElement;
@@ -194,22 +204,49 @@ function makePhotoItem(name: string, canvas: HTMLCanvasElement, role: PhotoRole)
   };
 }
 
-function inferRoleForNewPhoto(existingCount: number, batchSize: number): PhotoRole {
-  // If user uploads 3+ photos at once, treat them as individual flat faces in natural order
-  if (existingCount === 0 && batchSize >= 3) {
-    return 'front';
+/**
+ * Assigns distinct orthogonal / 360° camera angles across photos so EVERY uploaded image
+ * carves a different angle of the 3D object instead of duplicating a single view!
+ */
+function inferRoleForNewPhoto(existingCount: number, totalAfterAdd: number): PhotoRole {
+  if (totalAfterAdd === 1) {
+    return state.mode === 'photoBox' ? 'auto34Right' : 'front';
   }
-  const order: PhotoRole[] = [
-    'auto34Right',
-    'back',
+  const multiOrder: PhotoRole[] = [
+    'front',
     'right',
+    'back',
     'left',
     'top',
     'bottom',
     'extra',
   ];
-  if (existingCount === 0 && batchSize < 3) return 'auto34Right';
-  return order[Math.min(existingCount, order.length - 1)];
+  return multiOrder[Math.min(existingCount, multiOrder.length - 1)];
+}
+
+function distributeAngles360(): void {
+  if (photos.length === 1) {
+    photos[0].role = 'front';
+  } else if (photos.length === 2) {
+    photos[0].role = 'front';
+    photos[1].role = 'right';
+  } else if (photos.length === 3) {
+    photos[0].role = 'front';
+    photos[1].role = 'right';
+    photos[2].role = 'back';
+  } else if (photos.length === 4) {
+    photos[0].role = 'front';
+    photos[1].role = 'right';
+    photos[2].role = 'back';
+    photos[3].role = 'left';
+  } else {
+    // 5+ photos: set all to 'extra' so multiViewBuilder spaces them evenly at 360°/N around the turntable!
+    photos.forEach((p) => {
+      p.role = 'extra';
+    });
+  }
+  renderPhotoGallery();
+  rebuildAll(false, true);
 }
 
 function renderPhotoGallery(): void {
@@ -243,7 +280,7 @@ function renderPhotoGallery(): void {
 
     const select = document.createElement('select');
     select.className = 'photo-role-select';
-    select.setAttribute('aria-label', `Função da foto ${photo.name}`);
+    select.setAttribute('aria-label', `Ângulo da foto ${photo.name}`);
     for (const opt of ROLE_OPTIONS) {
       const o = document.createElement('option');
       o.value = opt.value;
@@ -302,7 +339,7 @@ function showToast(message: string): void {
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastEl.hidden = true;
-  }, 2800);
+  }, 3200);
 }
 
 function updateScaleReadout(): void {
@@ -367,7 +404,12 @@ function rebuildAll(reprocessImage = true, autoFrame = false): void {
       invertMask: state.invertMask,
     });
     state.imageAspect = processedImage.aspect;
-    if (state.lockAspect && state.mode !== 'lathe' && state.mode !== 'photoBox') {
+    if (
+      state.lockAspect &&
+      state.mode !== 'lathe' &&
+      state.mode !== 'photoBox' &&
+      state.mode !== 'multiView'
+    ) {
       state.heightCm = Math.max(1, Number((state.widthCm / state.imageAspect).toFixed(1)));
       dimHeightInput.value = String(state.heightCm);
     }
@@ -381,9 +423,12 @@ function rebuildAll(reprocessImage = true, autoFrame = false): void {
   viewport.setModel(built.group, built.dispose, autoFrame);
   viewport.setScaleReference(buildScaleReference(state.scaleRef, state.widthCm));
   updateScaleReadout();
-  const photoLabel = photos.length > 1 ? ` • ${photos.length} fotos` : '';
-  meshStatsEl.textContent = `${built.triangleCount.toLocaleString('pt-BR')} triângulos${photoLabel} • ${
-    state.ecoMode ? 'Modo Leve' : 'Alta Qualidade'
+  const photoUsage =
+    photos.length > 1
+      ? ` • Usando ${built.usedPhotos} de ${photos.length} fotos`
+      : ' • 1 foto';
+  meshStatsEl.textContent = `${built.triangleCount.toLocaleString('pt-BR')} triângulos${photoUsage} • ${
+    state.ecoMode ? 'Modo Leve HD' : 'Ultra Qualidade'
   }`;
 }
 
@@ -404,8 +449,9 @@ function switchMode(mode: ConvertMode): void {
   });
 
   const sections: Record<ConvertMode, string> = {
-    extrude: 'mode-controls-extrude',
+    multiView: 'mode-controls-multiView',
     photoBox: 'mode-controls-photoBox',
+    extrude: 'mode-controls-extrude',
     relief: 'mode-controls-relief',
     lathe: 'mode-controls-lathe',
     display: 'mode-controls-display',
@@ -415,6 +461,19 @@ function switchMode(mode: ConvertMode): void {
   });
 
   dimDepthInput.disabled = mode === 'lathe';
+
+  // Ensure realistic 3D volumetric depth when entering multiView from thin 3cm extrusion
+  if (mode === 'multiView' && state.depthCm <= 4) {
+    state.depthCm = state.widthCm;
+    dimDepthInput.value = String(state.depthCm);
+  }
+
+  // If entering photoBox with a single 'front' photo, enable 3/4 perspective cage automatically
+  if (mode === 'photoBox' && photos.length === 1 && photos[0].role === 'front') {
+    photos[0].role = 'auto34Right';
+    photos[0].cage = detectBoxCageFromCanvas(photos[0].rawCanvas, 'right', state.bgTolerance);
+    renderPhotoGallery();
+  }
 
   if (mode === 'photoBox' && !state.boxAutoProportioned) {
     applyBoxAutoProportions();
@@ -429,18 +488,25 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
   if (validFiles.length === 0) return;
 
   try {
-    // First real user upload replaces the default built-in sample cleanly
     if (replaceSample && isSampleOnly) {
       photos = [];
       isSampleOnly = false;
     }
 
-    const batchSize = validFiles.length;
-    let firstAddedId = '';
+    const totalAfter = photos.length + validFiles.length;
 
+    // If user previously uploaded 1 photo as 'auto34Right' and now adds more photos for multi-view,
+    // normalize Photo 1 to 'front' (0°) unless they explicitly chose photoBox mode!
+    if (photos.length === 1 && validFiles.length >= 1 && state.mode !== 'photoBox') {
+      if (photos[0].role === 'auto34Right') {
+        photos[0].role = 'front';
+      }
+    }
+
+    let firstAddedId = '';
     for (const file of validFiles) {
       const canvas = await loadFileToCanvas(file);
-      const role = inferRoleForNewPhoto(photos.length, batchSize);
+      const role = inferRoleForNewPhoto(photos.length, totalAfter);
       const item = makePhotoItem(file.name, canvas, role);
       photos.push(item);
       if (!firstAddedId) firstAddedId = item.id;
@@ -453,20 +519,35 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
     const active = getActivePhoto();
     const aspect = active.rawCanvas.width / active.rawCanvas.height;
     state.imageAspect = aspect;
-    state.boxAutoProportioned = state.mode === 'photoBox';
+
+    // Automatically switch to Multi-Photo 3D Volume mode when 2+ photos are present
+    // and user was in single-photo Extrude or Relief!
+    if (photos.length >= 2 && (state.mode === 'extrude' || state.mode === 'relief')) {
+      state.heightCm = Math.max(1, Number((state.widthCm / aspect).toFixed(1)));
+      state.depthCm = state.widthCm;
+      dimHeightInput.value = String(state.heightCm);
+      dimDepthInput.value = String(state.depthCm);
+      rebuildAll(true, false);
+      switchMode('multiView');
+      showToast(
+        `Volume 3D Multi-Foto ativado: combinando todas as ${photos.length} fotos no objeto 3D!`
+      );
+      return;
+    }
 
     if (state.mode === 'photoBox') {
       applyBoxAutoProportions();
-    } else if (state.lockAspect) {
+      state.boxAutoProportioned = true;
+    } else if (state.lockAspect && state.mode !== 'multiView') {
       state.heightCm = Math.max(1, Number((state.widthCm / aspect).toFixed(1)));
       dimHeightInput.value = String(state.heightCm);
     }
 
     rebuildAll(true, true);
     showToast(
-      validFiles.length === 1
-        ? `Foto "${validFiles[0].name}" adicionada (${photos.length} no objeto)!`
-        : `${validFiles.length} fotos adicionadas (${photos.length} no total)!`
+      photos.length > 1
+        ? `Objeto 3D atualizado combinando ${photos.length} fotos!`
+        : `Foto "${validFiles[0].name}" convertida em 3D!`
     );
   } catch (err) {
     showToast(err instanceof Error ? err.message : 'Erro ao carregar imagens.');
@@ -481,7 +562,7 @@ function loadSample(sample: SampleId): void {
     poster: 'Display Produto',
   };
   const canvas = createSampleCanvas(sample);
-  const item = makePhotoItem(sampleNames[sample], canvas, 'auto34Right');
+  const item = makePhotoItem(sampleNames[sample], canvas, 'front');
   photos = [item];
   activePhotoId = item.id;
   isSampleOnly = true;
@@ -601,6 +682,22 @@ invertMaskInput.addEventListener('change', () => {
   scheduleRebuild(true);
 });
 
+// Multi-View 3D Volume controls
+mvResInput.addEventListener('input', () => {
+  state.multiViewResolution = Number(mvResInput.value);
+  mvResVal.textContent = String(state.multiViewResolution);
+  scheduleRebuild(false);
+});
+mvSmoothInput.addEventListener('input', () => {
+  state.multiViewSmooth = Number(mvSmoothInput.value);
+  mvSmoothVal.textContent = String(state.multiViewSmooth);
+  scheduleRebuild(false);
+});
+document.getElementById('btn-distribute-angles')!.addEventListener('click', () => {
+  distributeAngles360();
+  showToast(`Ângulos 360° distribuídos entre as ${photos.length} fotos!`);
+});
+
 // Interactive 7-point 3D box cage dragging on #preview-2d
 const getCanvasNormPos = (e: PointerEvent) => {
   const r = preview2DCanvas.getBoundingClientRect();
@@ -684,7 +781,12 @@ lockAspectInput.addEventListener('change', () => {
 dimWidthInput.addEventListener('input', () => {
   const val = Math.max(1, Math.min(500, Number(dimWidthInput.value) || 1));
   state.widthCm = val;
-  if (state.lockAspect && state.mode !== 'lathe' && state.mode !== 'photoBox') {
+  if (
+    state.lockAspect &&
+    state.mode !== 'lathe' &&
+    state.mode !== 'photoBox' &&
+    state.mode !== 'multiView'
+  ) {
     state.heightCm = Math.max(1, Number((val / state.imageAspect).toFixed(1)));
     dimHeightInput.value = String(state.heightCm);
   }
@@ -693,7 +795,12 @@ dimWidthInput.addEventListener('input', () => {
 dimHeightInput.addEventListener('input', () => {
   const val = Math.max(1, Math.min(500, Number(dimHeightInput.value) || 1));
   state.heightCm = val;
-  if (state.lockAspect && state.mode !== 'lathe' && state.mode !== 'photoBox') {
+  if (
+    state.lockAspect &&
+    state.mode !== 'lathe' &&
+    state.mode !== 'photoBox' &&
+    state.mode !== 'multiView'
+  ) {
     state.widthCm = Math.max(1, Number((val * state.imageAspect).toFixed(1)));
     dimWidthInput.value = String(state.widthCm);
   }
@@ -752,8 +859,8 @@ document.querySelectorAll<HTMLButtonElement>('[data-mat]').forEach((btn) => {
       b.classList.toggle('is-active', b === btn);
     });
     if (preset === 'original') {
-      state.roughness = 0.35;
-      state.metalness = 0.15;
+      state.roughness = 0.32;
+      state.metalness = 0.12;
     } else if (preset === 'matte') {
       state.roughness = 0.88;
       state.metalness = 0.0;
@@ -780,6 +887,11 @@ sideColorInput.addEventListener('input', () => {
   state.autoSideColor = false;
   autoSideColorInput.checked = false;
   state.sideColor = sideColorInput.value;
+  scheduleRebuild(false);
+});
+matDetailInput.addEventListener('input', () => {
+  state.surfaceDetail = Number(matDetailInput.value);
+  matDetailVal.textContent = state.surfaceDetail.toFixed(2);
   scheduleRebuild(false);
 });
 matRoughnessInput.addEventListener('input', () => {
