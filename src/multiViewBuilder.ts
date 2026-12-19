@@ -5,36 +5,29 @@ import type { PhotoItem, PhotoRole, ProcessedImage2D, StudioState } from './type
 interface CameraView {
   photo: PhotoItem;
   processed: ProcessedImage2D;
+  texData: Uint8ClampedArray;
+  texW: number;
+  texH: number;
   kind: 'horizontal' | 'top' | 'bottom';
-  azimuthRad: number;
-  // Outward camera direction (unit vector from object center toward camera)
   dirX: number;
   dirY: number;
   dirZ: number;
-  // Image +U (right) axis in 3D space
   rightX: number;
   rightY: number;
   rightZ: number;
-  // Image +V (up) axis in 3D space
   upX: number;
   upY: number;
   upZ: number;
-  // Smooth 2D signed distance field on maskWidth × maskHeight (negative = inside silhouette)
   sdf: Float32Array;
   sdfW: number;
   sdfH: number;
-  // Atlas tile bounds [u0, v0, uSpan, vSpan] in UV space (Y-up)
-  u0: number;
-  v0: number;
-  uSpan: number;
-  vSpan: number;
 }
 
 /**
  * Reconstructs a true 3D volumetric mesh from 1..N photos using Visual Hull Space Carving
- * (intersection of exact 2D Euclidean Signed Distance Fields from every camera angle),
- * extracts a watertight manifold mesh via Surface Nets, applies volume-preserving Taubin
- * smoothing, and packs ALL uploaded photos into a high-resolution Texture Atlas + Bump Map.
+ * (smooth intersection of exact 2D Euclidean Signed Distance Fields from all views),
+ * extracts a watertight manifold quad/triangle mesh via Surface Nets + Taubin smoothing,
+ * and bakes a seamless Per-Texel Multi-Camera Blended Quad-Tile Texture Atlas (zero sawtooth seams!).
  */
 export function buildMultiViewVolumeGeometry(
   photos: PhotoItem[],
@@ -50,19 +43,21 @@ export function buildMultiViewVolumeGeometry(
   bumpCanvas: HTMLCanvasElement;
   usedPhotoCount: number;
 } {
-  // 1. Prepare processed images and camera orientations for ALL uploaded photos
-  const views = prepareCameraViews(photos, activePhoto, activeProcessed, state);
-  const { atlasCanvas, bumpCanvas } = buildMultiPhotoAtlas(views, state.ecoMode ? 1024 : 1536);
+  const views = prepareCameraViews(
+    photos,
+    activePhoto,
+    activeProcessed,
+    state,
+    widthM >= depthM
+  );
 
-  // 2. Build 3D Signed Distance Grid (Visual Hull space carving)
   const res = state.ecoMode
-    ? Math.min(52, state.multiViewResolution)
+    ? Math.min(54, state.multiViewResolution)
     : state.multiViewResolution;
   const nx = res;
   const ny = res;
   const nz = res;
 
-  // Pad by 1 voxel on every side with positive SDF (+1) so Surface Nets is strictly closed
   const gx = nx + 2;
   const gy = ny + 2;
   const gz = nz + 2;
@@ -72,72 +67,79 @@ export function buildMultiViewVolumeGeometry(
   const horizViews = views.filter((v) => v.kind === 'horizontal');
   const uniqueAngles = countDistinctHorizontalAngles(horizViews);
   const inflateSingleView = views.length === 1 || uniqueAngles <= 1;
-  const reliefStrength = state.surfaceDetail * 0.06;
+
+  // Smooth log-sum-exp maximum rounds 3-cylinder corner ears naturally into a smooth capsule!
+  const useSoftIntersection = views.length >= 2;
+  const softK = 24;
+  // Offset compensates log(1/N)/softK so isosurface f=0 stays true to silhouette boundary
+  const lseBias = useSoftIntersection ? Math.log(views.length) / softK : 0;
+
+  // Sample over [-0.58, +0.58] (with 16% safety margin around [-0.5, +0.5] silhouettes)
+  // so the 3D surface NEVER collides with or clips against the outer voxel grid boundary!
+  const DOMAIN_SPAN = 1.16;
+  const DOMAIN_HALF = DOMAIN_SPAN * 0.5;
 
   for (let iz = 1; iz <= nz; iz++) {
-    const z = (iz - 0.5) / nz - 0.5; // [-0.5, 0.5]
+    const z = ((iz - 0.5) / nz) * DOMAIN_SPAN - DOMAIN_HALF;
     for (let iy = 1; iy <= ny; iy++) {
-      const y = (iy - 0.5) / ny - 0.5; // [-0.5, 0.5]
+      const y = ((iy - 0.5) / ny) * DOMAIN_SPAN - DOMAIN_HALF;
       for (let ix = 1; ix <= nx; ix++) {
-        const x = (ix - 0.5) / nx - 0.5; // [-0.5, 0.5]
+        const x = ((ix - 0.5) / nx) * DOMAIN_SPAN - DOMAIN_HALF;
 
         let maxSdf = -Infinity;
-
         for (let k = 0; k < views.length; k++) {
           const v = views[k];
-          // Project 3D point (x, y, z) onto camera k's normalized 2D image plane [-0.5, 0.5]^2
           const pu = x * v.rightX + y * v.rightY + z * v.rightZ;
           const pv = x * v.upX + y * v.upY + z * v.upZ;
           const d2d = sampleSdf2D(v, pu + 0.5, 0.5 - pv);
           if (d2d > maxSdf) maxSdf = d2d;
         }
 
+        let finalSdf = maxSdf;
+        if (useSoftIntersection) {
+          let softSum = 0;
+          for (let k = 0; k < views.length; k++) {
+            const v = views[k];
+            const pu = x * v.rightX + y * v.rightY + z * v.rightZ;
+            const pv = x * v.upX + y * v.upY + z * v.upZ;
+            const d2d = sampleSdf2D(v, pu + 0.5, 0.5 - pv);
+            softSum += Math.exp(Math.max(-30, Math.min(20, (d2d - maxSdf) * softK)));
+          }
+          // Numerically stable log-sum-exp smooth maximum
+          const lse = maxSdf + (Math.log(softSum) - Math.log(views.length)) / softK + lseBias * 0.55;
+          finalSdf = lse;
+        }
+
         if (inflateSingleView) {
-          // Smooth organic 3D inflation along camera depth when only 1 angle (or Front+Back) is available:
-          // Thickness profile swells smoothly based on distance inside the 2D silhouette!
           const insideDepth = Math.max(0, -maxSdf);
           const halfThick = Math.min(0.46, Math.sqrt(Math.max(0, insideDepth * 1.45)) * 0.52);
           const primary = views[0];
           const camDepth = Math.abs(x * primary.dirX + y * primary.dirY + z * primary.dirZ);
-          maxSdf = Math.max(maxSdf, camDepth - halfThick);
+          finalSdf = Math.max(finalSdf, camDepth - halfThick);
         }
 
-        // Optional subtle luminance surface relief carving near the boundary
-        if (reliefStrength > 0.0001 && Math.abs(maxSdf) < 0.09) {
-          const v0 = views[0];
-          const pu = x * v0.rightX + y * v0.rightY + z * v0.rightZ + 0.5;
-          const pv = 0.5 - (x * v0.upX + y * v0.upY + z * v0.upZ);
-          const lum = sampleLuminance(v0.processed.sourceData, pu, pv);
-          maxSdf -= (lum - 0.5) * reliefStrength;
-        }
-
-        grid[(iz * gy + iy) * gx + ix] = maxSdf;
+        grid[(iz * gy + iy) * gx + ix] = finalSdf;
       }
     }
   }
 
-  // 3. Extract watertight manifold mesh via Surface Nets
-  const { vertices, indices } = extractSurfaceNets(grid, gx, gy, gz);
+  const { vertices, indices, quads } = extractSurfaceNets(grid, gx, gy, gz);
 
-  // Fallback to a clean box if silhouettes failed to intersect (e.g. completely disjoint masks)
-  if (vertices.length < 12 || indices.length < 12) {
+  if (vertices.length < 12 || quads.length < 6) {
     const fallback = new THREE.BoxGeometry(widthM, heightM, depthM);
     fallback.translate(0, heightM * 0.5, 0);
+    const dummy = views[0].processed.textureCanvas;
     return {
       geometry: fallback,
-      atlasCanvas,
-      bumpCanvas,
+      atlasCanvas: dummy,
+      bumpCanvas: createBumpCanvasFromAtlas(dummy),
       usedPhotoCount: views.length,
     };
   }
 
-  // 4. Volume-preserving Taubin (λ, μ) mesh smoothing removes voxel staircasing cleanly
-  const smoothIters = Math.max(0, Math.min(8, state.multiViewSmooth * 2));
-  if (smoothIters > 0) {
-    taubinSmoothMesh(vertices, indices, smoothIters);
-  }
+  const smoothIters = Math.max(1, Math.min(10, state.multiViewSmooth * 2));
+  taubinSmoothMesh(vertices, indices, smoothIters);
 
-  // 5. Normalize & scale vertices to exact real-world meters (widthM × heightM × depthM), bottom at y = 0
   const vCount = vertices.length / 3;
   let minX = Infinity, maxX = -Infinity;
   let minY = Infinity, maxY = -Infinity;
@@ -159,8 +161,6 @@ export function buildMultiViewVolumeGeometry(
   const spanY = Math.max(1e-5, maxY - minY);
   const spanZ = Math.max(1e-5, maxZ - minZ);
 
-  // Keep normalized coordinates [-0.5, 0.5]^3 for accurate camera UV projection,
-  // while storing physical meter coordinates for the final mesh!
   const normPos = new Float32Array(vertices.length);
   for (let i = 0; i < vCount; i++) {
     const nxVal = (vertices[i * 3] - minX) / spanX - 0.5;
@@ -175,103 +175,292 @@ export function buildMultiViewVolumeGeometry(
     vertices[i * 3 + 2] = nzVal * depthM;
   }
 
-  // Compute smooth vertex normals on the indexed mesh BEFORE un-indexing per-triangle atlas UVs
-  // so shading across camera seams stays completely smooth and organic!
+  // Compute smooth vertex normals on the welded mesh
   const tempGeo = new THREE.BufferGeometry();
   tempGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   tempGeo.setIndex(indices);
   tempGeo.computeVertexNormals();
   const smoothNormals = tempGeo.attributes.normal.array as Float32Array;
 
-  // 6. Assign every triangle to its best-facing uploaded photo in the Multi-Photo Texture Atlas!
-  const triCount = indices.length / 3;
-  const outPos = new Float32Array(triCount * 9);
-  const outNorm = new Float32Array(triCount * 9);
-  const outUv = new Float32Array(triCount * 6);
-
-  for (let t = 0; t < triCount; t++) {
-    const i0 = indices[t * 3];
-    const i1 = indices[t * 3 + 1];
-    const i2 = indices[t * 3 + 2];
-
-    // Average outward normal of the triangle in normalized space
-    const fnx = smoothNormals[i0 * 3] + smoothNormals[i1 * 3] + smoothNormals[i2 * 3];
-    const fny = smoothNormals[i0 * 3 + 1] + smoothNormals[i1 * 3 + 1] + smoothNormals[i2 * 3 + 1];
-    const fnz = smoothNormals[i0 * 3 + 2] + smoothNormals[i1 * 3 + 2] + smoothNormals[i2 * 3 + 2];
-    const fLen = Math.hypot(fnx, fny, fnz) || 1;
-    const ux = fnx / fLen;
-    const uy = fny / fLen;
-    const uz = fnz / fLen;
-
-    // Pick the camera view whose outward direction best matches this surface normal
-    let bestView = views[0];
-    let bestDot = -Infinity;
-    for (let k = 0; k < views.length; k++) {
-      const v = views[k];
-      // Slight penalty on top/bottom views unless normal strongly faces up/down
-      const weight = v.kind === 'horizontal' ? 1.0 : 0.88;
-      const dot = (ux * v.dirX + uy * v.dirY + uz * v.dirZ) * weight;
-      if (dot > bestDot) {
-        bestDot = dot;
-        bestView = v;
-      }
-    }
-
-    const triVerts = [i0, i1, i2];
-    for (let c = 0; c < 3; c++) {
-      const vi = triVerts[c];
-      const pBase = (t * 3 + c) * 3;
-      const uBase = (t * 3 + c) * 2;
-
-      outPos[pBase] = vertices[vi * 3];
-      outPos[pBase + 1] = vertices[vi * 3 + 1];
-      outPos[pBase + 2] = vertices[vi * 3 + 2];
-
-      outNorm[pBase] = smoothNormals[vi * 3];
-      outNorm[pBase + 1] = smoothNormals[vi * 3 + 1];
-      outNorm[pBase + 2] = smoothNormals[vi * 3 + 2];
-
-      // Project normalized 3D vertex into bestView's 2D plane -> [0, 1]^2 -> atlas tile UV!
-      const px = normPos[vi * 3];
-      const py = normPos[vi * 3 + 1];
-      const pz = normPos[vi * 3 + 2];
-
-      const localU = Math.max(
-        0.004,
-        Math.min(0.996, px * bestView.rightX + py * bestView.rightY + pz * bestView.rightZ + 0.5)
-      );
-      const localV = Math.max(
-        0.004,
-        Math.min(0.996, px * bestView.upX + py * bestView.upY + pz * bestView.upZ + 0.5)
-      );
-
-      outUv[uBase] = bestView.u0 + localU * bestView.uSpan;
-      outUv[uBase + 1] = bestView.v0 + localV * bestView.vSpan;
-    }
-  }
+  // Bake seamless Per-Texel Multi-Camera Blended Quad-Tile Texture Atlas!
+  const atlasSize = state.ecoMode ? 1280 : 1792;
+  const { geometry, atlasCanvas } = bakeSeamlessQuadAtlas(
+    vertices,
+    normPos,
+    smoothNormals,
+    quads,
+    views,
+    atlasSize
+  );
 
   tempGeo.dispose();
-
-  const finalGeo = new THREE.BufferGeometry();
-  finalGeo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
-  finalGeo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
-  finalGeo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  const bumpCanvas = createBumpCanvasFromAtlas(atlasCanvas);
 
   return {
-    geometry: finalGeo,
+    geometry,
     atlasCanvas,
     bumpCanvas,
     usedPhotoCount: views.length,
   };
 }
 
+/**
+ * Bakes a seamless multi-camera blended texture across every Surface Nets quad tile
+ * so transitions between Front, Side, Back, and Top views are silky-smooth with ZERO sawtooth seams!
+ */
+function bakeSeamlessQuadAtlas(
+  physVerts: number[],
+  normPos: Float32Array,
+  smoothNormals: Float32Array,
+  quads: [number, number, number, number][],
+  views: CameraView[],
+  targetAtlasSize: number
+): { geometry: THREE.BufferGeometry; atlasCanvas: HTMLCanvasElement } {
+  const qCount = quads.length;
+  const gridCols = Math.ceil(Math.sqrt(qCount));
+  const gridRows = Math.ceil(qCount / gridCols);
+
+  const cellPx = Math.max(6, Math.floor(targetAtlasSize / gridCols));
+  const pad = 1;
+  const inner = Math.max(4, cellPx - pad * 2);
+  const atlasW = gridCols * cellPx;
+  const atlasH = gridRows * cellPx;
+
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = atlasW;
+  atlasCanvas.height = atlasH;
+  const ctx = atlasCanvas.getContext('2d')!;
+  const imgData = ctx.createImageData(atlasW, atlasH);
+  const pixels = imgData.data;
+
+  // Sample average bottom-edge color from horizontal views as clean underside fallback when no 'bottom' photo exists
+  const baseRgb = sampleAverageUndersideColor(views);
+
+  // Pre-fill background with baseRgb
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = baseRgb[0];
+    pixels[i + 1] = baseRgb[1];
+    pixels[i + 2] = baseRgb[2];
+    pixels[i + 3] = 255;
+  }
+
+  const outPos = new Float32Array(qCount * 12); // 4 verts * 3
+  const outNorm = new Float32Array(qCount * 12);
+  const outUv = new Float32Array(qCount * 8); // 4 verts * 2
+  const outIdx = new Uint32Array(qCount * 6);
+
+  const nViews = views.length;
+
+  for (let q = 0; q < qCount; q++) {
+    const [i0, i1, i2, i3] = quads[q];
+    const col = q % gridCols;
+    const row = Math.floor(q / gridCols);
+    const x0 = col * cellPx + pad;
+    const y0 = row * cellPx + pad;
+
+    // Normalized 3D positions of the 4 quad corners
+    const p0x = normPos[i0 * 3], p0y = normPos[i0 * 3 + 1], p0z = normPos[i0 * 3 + 2];
+    const p1x = normPos[i1 * 3], p1y = normPos[i1 * 3 + 1], p1z = normPos[i1 * 3 + 2];
+    const p2x = normPos[i2 * 3], p2y = normPos[i2 * 3 + 1], p2z = normPos[i2 * 3 + 2];
+    const p3x = normPos[i3 * 3], p3y = normPos[i3 * 3 + 1], p3z = normPos[i3 * 3 + 2];
+
+    // Smooth vertex normals of the 4 quad corners
+    const n0x = smoothNormals[i0 * 3], n0y = smoothNormals[i0 * 3 + 1], n0z = smoothNormals[i0 * 3 + 2];
+    const n1x = smoothNormals[i1 * 3], n1y = smoothNormals[i1 * 3 + 1], n1z = smoothNormals[i1 * 3 + 2];
+    const n2x = smoothNormals[i2 * 3], n2y = smoothNormals[i2 * 3 + 1], n2z = smoothNormals[i2 * 3 + 2];
+    const n3x = smoothNormals[i3 * 3], n3y = smoothNormals[i3 * 3 + 1], n3z = smoothNormals[i3 * 3 + 2];
+
+    // Shade interior texels (inner × inner)
+    for (let iv = 0; iv < inner; iv++) {
+      const t = (iv + 0.5) / inner;
+      const omt = 1 - t;
+      const pyRow = (y0 + iv) * atlasW;
+
+      for (let iu = 0; iu < inner; iu++) {
+        const s = (iu + 0.5) / inner;
+        const oms = 1 - s;
+
+        const w0 = oms * omt;
+        const w1 = s * omt;
+        const w2 = s * t;
+        const w3 = oms * t;
+
+        const px = w0 * p0x + w1 * p1x + w2 * p2x + w3 * p3x;
+        const py = w0 * p0y + w1 * p1y + w2 * p2y + w3 * p3y;
+        const pz = w0 * p0z + w1 * p1z + w2 * p2z + w3 * p3z;
+
+        let nx = w0 * n0x + w1 * n1x + w2 * n2x + w3 * n3x;
+        let ny = w0 * n0y + w1 * n1y + w2 * n2y + w3 * n3y;
+        let nz = w0 * n0z + w1 * n1z + w2 * n2z + w3 * n3z;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let sumW = 0;
+
+        for (let k = 0; k < nViews; k++) {
+          const v = views[k];
+          const cosA = nx * v.dirX + ny * v.dirY + nz * v.dirZ;
+          if (cosA <= 0.04) continue;
+
+          const uImg = Math.max(0, Math.min(1, px * v.rightX + py * v.rightY + pz * v.rightZ + 0.5));
+          const vImg = Math.max(0, Math.min(1, 0.5 - (px * v.upX + py * v.upY + pz * v.upZ)));
+
+          // Suppress grazing silhouette rims so oblique edge slivers never smear onto neighboring faces
+          const d2d = sampleSdf2D(v, uImg, vImg);
+          const rim = Math.max(0.03, Math.min(1.0, -d2d / 0.07));
+
+          // Sharp 7th-power angular weight keeps text/logos 100% crisp on primary faces
+          // while blending corners smoothly across 45° transitions!
+          const c2 = cosA * cosA;
+          const c6 = c2 * c2 * c2;
+          const weight = c6 * cosA * (rim * rim);
+
+          // Bilinear sample from edge-bled textureData
+          const fx = uImg * (v.texW - 1);
+          const fy = vImg * (v.texH - 1);
+          const tx0 = fx | 0;
+          const ty0 = fy | 0;
+          const tx1 = tx0 < v.texW - 1 ? tx0 + 1 : tx0;
+          const ty1 = ty0 < v.texH - 1 ? ty0 + 1 : ty0;
+          const dx = fx - tx0;
+          const dy = fy - ty0;
+
+          const td = v.texData;
+          const o00 = (ty0 * v.texW + tx0) * 4;
+          const o10 = (ty0 * v.texW + tx1) * 4;
+          const o01 = (ty1 * v.texW + tx0) * 4;
+          const o11 = (ty1 * v.texW + tx1) * 4;
+
+          const b00 = (1 - dx) * (1 - dy);
+          const b10 = dx * (1 - dy);
+          const b01 = (1 - dx) * dy;
+          const b11 = dx * dy;
+
+          sumR += (td[o00] * b00 + td[o10] * b10 + td[o01] * b01 + td[o11] * b11) * weight;
+          sumG += (td[o00 + 1] * b00 + td[o10 + 1] * b10 + td[o01 + 1] * b01 + td[o11 + 1] * b11) * weight;
+          sumB += (td[o00 + 2] * b00 + td[o10 + 2] * b10 + td[o01 + 2] * b01 + td[o11 + 2] * b11) * weight;
+          sumW += weight;
+        }
+
+        const dstOff = (pyRow + x0 + iu) * 4;
+        if (sumW > 1e-6) {
+          const invW = 1 / sumW;
+          pixels[dstOff] = Math.round(sumR * invW);
+          pixels[dstOff + 1] = Math.round(sumG * invW);
+          pixels[dstOff + 2] = Math.round(sumB * invW);
+        } else {
+          pixels[dstOff] = baseRgb[0];
+          pixels[dstOff + 1] = baseRgb[1];
+          pixels[dstOff + 2] = baseRgb[2];
+        }
+        pixels[dstOff + 3] = 255;
+      }
+    }
+
+    // Extrude 1px gutter border around the tile so bilinear filtering never bleeds across quad tiles
+    const copyPx = (sx: number, sy: number, dx: number, dy: number) => {
+      const sOff = (sy * atlasW + sx) * 4;
+      const dOff = (dy * atlasW + dx) * 4;
+      pixels[dOff] = pixels[sOff];
+      pixels[dOff + 1] = pixels[sOff + 1];
+      pixels[dOff + 2] = pixels[sOff + 2];
+      pixels[dOff + 3] = 255;
+    };
+
+    for (let i = 0; i < inner; i++) {
+      copyPx(x0 + i, y0, x0 + i, y0 - 1); // top gutter
+      copyPx(x0 + i, y0 + inner - 1, x0 + i, y0 + inner); // bottom gutter
+      copyPx(x0, y0 + i, x0 - 1, y0 + i); // left gutter
+      copyPx(x0 + inner - 1, y0 + i, x0 + inner, y0 + i); // right gutter
+    }
+    copyPx(x0, y0, x0 - 1, y0 - 1);
+    copyPx(x0 + inner - 1, y0, x0 + inner, y0 - 1);
+    copyPx(x0, y0 + inner - 1, x0 - 1, y0 + inner);
+    copyPx(x0 + inner - 1, y0 + inner - 1, x0 + inner, y0 + inner);
+
+    // Emit 4 vertices + 2 triangles for quad q
+    const qVerts = [i0, i1, i2, i3];
+    const vBase = q * 4;
+    for (let c = 0; c < 4; c++) {
+      const srcVi = qVerts[c];
+      const pOff = (vBase + c) * 3;
+      outPos[pOff] = physVerts[srcVi * 3];
+      outPos[pOff + 1] = physVerts[srcVi * 3 + 1];
+      outPos[pOff + 2] = physVerts[srcVi * 3 + 2];
+
+      outNorm[pOff] = smoothNormals[srcVi * 3];
+      outNorm[pOff + 1] = smoothNormals[srcVi * 3 + 1];
+      outNorm[pOff + 2] = smoothNormals[srcVi * 3 + 2];
+    }
+
+    const uLeft = x0 / atlasW;
+    const uRight = (x0 + inner) / atlasW;
+    const vTop = 1 - y0 / atlasH;
+    const vBot = 1 - (y0 + inner) / atlasH;
+
+    const uOff = vBase * 2;
+    outUv[uOff] = uLeft;      outUv[uOff + 1] = vTop; // v0: s=0, t=0
+    outUv[uOff + 2] = uRight; outUv[uOff + 3] = vTop; // v1: s=1, t=0
+    outUv[uOff + 4] = uRight; outUv[uOff + 5] = vBot; // v2: s=1, t=1
+    outUv[uOff + 6] = uLeft;  outUv[uOff + 7] = vBot; // v3: s=0, t=1
+
+    const iOff = q * 6;
+    outIdx[iOff] = vBase;
+    outIdx[iOff + 1] = vBase + 1;
+    outIdx[iOff + 2] = vBase + 2;
+    outIdx[iOff + 3] = vBase;
+    outIdx[iOff + 4] = vBase + 2;
+    outIdx[iOff + 5] = vBase + 3;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  geo.setIndex(new THREE.BufferAttribute(outIdx, 1));
+
+  return { geometry: geo, atlasCanvas };
+}
+
+function sampleAverageUndersideColor(views: CameraView[]): [number, number, number] {
+  const botView = views.find((v) => v.kind === 'bottom');
+  if (botView) {
+    const cx = botView.texW >> 1;
+    const cy = botView.texH >> 1;
+    const idx = (cy * botView.texW + cx) * 4;
+    return [botView.texData[idx], botView.texData[idx + 1], botView.texData[idx + 2]];
+  }
+  let r = 0, g = 0, b = 0, cnt = 0;
+  for (const v of views) {
+    if (v.kind !== 'horizontal') continue;
+    const y = Math.max(0, Math.floor(v.texH * 0.88));
+    for (let s = 0.25; s <= 0.75; s += 0.125) {
+      const x = Math.floor(v.texW * s);
+      const idx = (y * v.texW + x) * 4;
+      r += v.texData[idx];
+      g += v.texData[idx + 1];
+      b += v.texData[idx + 2];
+      cnt++;
+    }
+  }
+  if (cnt === 0) return [40, 44, 52];
+  return [Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt)];
+}
+
 function prepareCameraViews(
   photos: PhotoItem[],
   activePhoto: PhotoItem,
   activeProcessed: ProcessedImage2D,
-  state: StudioState
+  state: StudioState,
+  objectIsWiderThanDeep: boolean
 ): CameraView[] {
-  // Determine explicit vs automatic turntable angles so EVERY uploaded photo gets used!
   const roleAngleDeg: Partial<Record<PhotoRole, number>> = {
     front: 0,
     auto34Right: 38,
@@ -281,7 +470,6 @@ function prepareCameraViews(
     auto34Left: 322,
   };
 
-  // Check if user has multiple 'extra' photos or duplicate roles -> distribute evenly around 360°
   const usedAngles: number[] = [];
   const extraIndices: number[] = [];
 
@@ -291,7 +479,6 @@ function prepareCameraViews(
     if (deg === undefined) {
       extraIndices.push(idx);
     } else if (usedAngles.some((a) => Math.abs(a - deg) < 5)) {
-      // Duplicate role angle: treat additional duplicates as extra turntable angles so they aren't wasted!
       extraIndices.push(idx);
     } else {
       usedAngles.push(deg);
@@ -300,7 +487,6 @@ function prepareCameraViews(
 
   const extraAngles = new Map<number, number>();
   if (extraIndices.length > 0) {
-    // Pick candidate angles around 360° furthest from already-used angles
     const totalHoriz = usedAngles.length + extraIndices.length;
     const candidates: number[] = [];
     for (let i = 0; i < totalHoriz * 2; i++) {
@@ -337,37 +523,46 @@ function prepareCameraViews(
             invertMask: state.invertMask,
           });
 
+    const tCtx = processed.textureCanvas.getContext('2d', { willReadFrequently: true })!;
+    const tImg = tCtx.getImageData(0, 0, processed.textureCanvas.width, processed.textureCanvas.height);
+
     const sdf = computeExact2DSdf(processed.mask, processed.maskWidth, processed.maskHeight);
 
-    if (photo.role === 'top') {
-      return {
-        photo,
-        processed,
-        kind: 'top',
-        azimuthRad: 0,
-        dirX: 0, dirY: 1, dirZ: 0,
-        rightX: 1, rightY: 0, rightZ: 0,
-        upX: 0, upY: 0, upZ: -1,
-        sdf,
-        sdfW: processed.maskWidth,
-        sdfH: processed.maskHeight,
-        u0: 0, v0: 0, uSpan: 1, vSpan: 1,
-      };
-    }
+    if (photo.role === 'top' || photo.role === 'bottom') {
+      const isTop = photo.role === 'top';
+      // Auto-align major axis of top/bottom photo with major horizontal axis of the 3D object!
+      const photoIsLandscape = processed.aspect >= 1.0;
+      const needs90Rot = photoIsLandscape !== objectIsWiderThanDeep;
 
-    if (photo.role === 'bottom') {
+      if (!needs90Rot) {
+        return {
+          photo,
+          processed,
+          texData: tImg.data,
+          texW: tImg.width,
+          texH: tImg.height,
+          kind: isTop ? 'top' : 'bottom',
+          dirX: 0, dirY: isTop ? 1 : -1, dirZ: 0,
+          rightX: 1, rightY: 0, rightZ: 0,
+          upX: 0, upY: 0, upZ: isTop ? -1 : 1,
+          sdf,
+          sdfW: processed.maskWidth,
+          sdfH: processed.maskHeight,
+        };
+      }
       return {
         photo,
         processed,
-        kind: 'bottom',
-        azimuthRad: 0,
-        dirX: 0, dirY: -1, dirZ: 0,
-        rightX: 1, rightY: 0, rightZ: 0,
-        upX: 0, upY: 0, upZ: 1,
+        texData: tImg.data,
+        texW: tImg.width,
+        texH: tImg.height,
+        kind: isTop ? 'top' : 'bottom',
+        dirX: 0, dirY: isTop ? 1 : -1, dirZ: 0,
+        rightX: 0, rightY: 0, rightZ: 1,
+        upX: isTop ? 1 : -1, upY: 0, upZ: 0,
         sdf,
         sdfW: processed.maskWidth,
         sdfH: processed.maskHeight,
-        u0: 0, v0: 0, uSpan: 1, vSpan: 1,
       };
     }
 
@@ -381,8 +576,10 @@ function prepareCameraViews(
     return {
       photo,
       processed,
+      texData: tImg.data,
+      texW: tImg.width,
+      texH: tImg.height,
       kind: 'horizontal',
-      azimuthRad: rad,
       dirX: sinA,
       dirY: 0,
       dirZ: cosA,
@@ -395,7 +592,6 @@ function prepareCameraViews(
       sdf,
       sdfW: processed.maskWidth,
       sdfH: processed.maskHeight,
-      u0: 0, v0: 0, uSpan: 1, vSpan: 1,
     };
   });
 }
@@ -403,7 +599,6 @@ function prepareCameraViews(
 function countDistinctHorizontalAngles(views: CameraView[]): number {
   const dirs: [number, number][] = [];
   for (const v of views) {
-    // Parallel or anti-parallel (Front 0° and Back 180°) share the same projection silhouette axis!
     const exists = dirs.some(
       ([dx, dz]) => Math.abs(dx * v.dirX + dz * v.dirZ) > 0.96
     );
@@ -412,59 +607,6 @@ function countDistinctHorizontalAngles(views: CameraView[]): number {
   return dirs.length;
 }
 
-/**
- * Packs all N camera views into a single high-resolution Texture Atlas canvas + grayscale Bump Map canvas
- * with 4px extruded gutter borders around each tile so mipmaps never bleed across tiles!
- */
-function buildMultiPhotoAtlas(
-  views: CameraView[],
-  atlasSize: number
-): { atlasCanvas: HTMLCanvasElement; bumpCanvas: HTMLCanvasElement } {
-  const n = views.length;
-  const cols = Math.ceil(Math.sqrt(n));
-  const rows = Math.ceil(n / cols);
-
-  const atlasW = atlasSize;
-  const atlasH = Math.max(256, Math.round((atlasSize * rows) / cols));
-  const cellW = Math.floor(atlasW / cols);
-  const cellH = Math.floor(atlasH / rows);
-  const pad = 4;
-
-  const atlasCanvas = document.createElement('canvas');
-  atlasCanvas.width = atlasW;
-  atlasCanvas.height = atlasH;
-  const ctx = atlasCanvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, atlasW, atlasH);
-
-  views.forEach((v, i) => {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x0 = col * cellW;
-    const y0 = row * cellH;
-    const innerW = Math.max(16, cellW - pad * 2);
-    const innerH = Math.max(16, cellH - pad * 2);
-
-    // Fill outer cell slightly larger first for bleed-free border gutter, then crisp inner tile
-    ctx.drawImage(v.processed.textureCanvas, x0, y0, cellW, cellH);
-    ctx.drawImage(v.processed.textureCanvas, x0 + pad, y0 + pad, innerW, innerH);
-
-    // Convert canvas top-down Y into WebGL bottom-up UV coordinates
-    v.u0 = (x0 + pad) / atlasW;
-    v.uSpan = innerW / atlasW;
-    v.v0 = 1 - (y0 + pad + innerH) / atlasH;
-    v.vSpan = innerH / atlasH;
-  });
-
-  // Generate matching grayscale high-frequency Bump Map canvas for realistic studio light glints
-  const bumpCanvas = createBumpCanvasFromAtlas(atlasCanvas);
-  return { atlasCanvas, bumpCanvas };
-}
-
-/**
- * Generates a subtle grayscale bump map from any texture canvas so text, seams, and surface details
- * catch realistic 3D specular highlights at zero extra polygon cost.
- */
 export function createBumpCanvasFromAtlas(source: HTMLCanvasElement): HTMLCanvasElement {
   const bw = Math.min(768, source.width);
   const bh = Math.min(768, source.height);
@@ -487,13 +629,9 @@ export function createBumpCanvasFromAtlas(source: HTMLCanvasElement): HTMLCanvas
   return bump;
 }
 
-/**
- * Exact 2D Euclidean Signed Distance Transform (Meijster separable 1D+1D algorithm).
- * Returns normalized distance in image-width units: negative inside mask=1, positive outside mask=0.
- */
 function computeExact2DSdf(mask: Uint8Array, w: number, h: number): Float32Array {
-  const outsideDist = edt2D(mask, w, h, 1); // distance to nearest foreground (1)
-  const insideDist = edt2D(mask, w, h, 0); // distance to nearest background (0)
+  const outsideDist = edt2D(mask, w, h, 1);
+  const insideDist = edt2D(mask, w, h, 0);
   const norm = 1 / Math.max(w, h);
   const sdf = new Float32Array(w * h);
   for (let i = 0; i < sdf.length; i++) {
@@ -506,7 +644,6 @@ function edt2D(mask: Uint8Array, w: number, h: number, targetVal: number): Float
   const INF = 1e9;
   const g = new Float32Array(w * h);
 
-  // Pass 1: Vertical 1D squared distance
   for (let x = 0; x < w; x++) {
     let dist = INF;
     for (let y = 0; y < h; y++) {
@@ -523,7 +660,6 @@ function edt2D(mask: Uint8Array, w: number, h: number, targetVal: number): Float
     }
   }
 
-  // Pass 2: Horizontal 1D lower envelope of parabolas
   const out = new Float32Array(w * h);
   const v = new Int32Array(w);
   const z = new Float32Array(w + 1);
@@ -559,7 +695,6 @@ function edt2D(mask: Uint8Array, w: number, h: number, targetVal: number): Float
 }
 
 function sampleSdf2D(v: CameraView, uNorm: number, vNorm: number): number {
-  // Outside [0, 1]^2, extrapolate smoothly so points outside camera bounds stay positive (outside)
   const overU = uNorm < 0 ? -uNorm : uNorm > 1 ? uNorm - 1 : 0;
   const overV = vNorm < 0 ? -vNorm : vNorm > 1 ? vNorm - 1 : 0;
   const extra = Math.hypot(overU, overV);
@@ -578,37 +713,31 @@ function sampleSdf2D(v: CameraView, uNorm: number, vNorm: number): number {
   const s01 = v.sdf[y1 * v.sdfW + x0];
   const s11 = v.sdf[y1 * v.sdfW + x1];
 
-  const val =
+  return (
     s00 * (1 - fx) * (1 - fy) +
     s10 * fx * (1 - fy) +
     s01 * (1 - fx) * fy +
-    s11 * fx * fy;
-
-  return val + extra;
+    s11 * fx * fy +
+    extra
+  );
 }
 
-function sampleLuminance(src: ImageData, uNorm: number, vNorm: number): number {
-  const x = Math.max(0, Math.min(src.width - 1, Math.floor(uNorm * src.width)));
-  const y = Math.max(0, Math.min(src.height - 1, Math.floor(vNorm * src.height)));
-  const idx = (y * src.width + x) * 4;
-  return (0.299 * src.data[idx] + 0.587 * src.data[idx + 1] + 0.114 * src.data[idx + 2]) / 255;
-}
-
-/**
- * Naive Surface Nets isosurface extraction at f = 0.
- * Produces a 100% closed, watertight manifold mesh with outward-facing CCW triangles.
- */
 function extractSurfaceNets(
   grid: Float32Array,
   gx: number,
   gy: number,
   gz: number
-): { vertices: number[]; indices: number[] } {
+): {
+  vertices: number[];
+  indices: number[];
+  quads: [number, number, number, number][];
+} {
   const cellVertIndex = new Int32Array((gx - 1) * (gy - 1) * (gz - 1));
   cellVertIndex.fill(-1);
 
   const vertices: number[] = [];
   const indices: number[] = [];
+  const quads: [number, number, number, number][] = [];
 
   const idx3 = (x: number, y: number, z: number) => (z * gy + y) * gx + x;
   const cellIdx = (x: number, y: number, z: number) => (z * (gy - 1) + y) * (gx - 1) + x;
@@ -625,7 +754,6 @@ function extractSurfaceNets(
 
   const vals = new Float32Array(8);
 
-  // Step 1: Place one interpolated vertex in every surface-crossing cell
   for (let z = 0; z < gz - 1; z++) {
     for (let y = 0; y < gy - 1; y++) {
       for (let x = 0; x < gx - 1; x++) {
@@ -664,21 +792,21 @@ function extractSurfaceNets(
   const emitQuad = (a: number, b: number, c: number, d: number, flip: boolean) => {
     if (a < 0 || b < 0 || c < 0 || d < 0) return;
     if (!flip) {
+      quads.push([a, b, c, d]);
       indices.push(a, b, c, a, c, d);
     } else {
+      quads.push([a, d, c, b]);
       indices.push(a, d, c, a, c, b);
     }
   };
 
-  // Step 2: Connect 4 cells around every sign-changing interior grid edge
   for (let z = 1; z < gz - 1; z++) {
     for (let y = 1; y < gy - 1; y++) {
       for (let x = 1; x < gx - 1; x++) {
         const v0 = grid[idx3(x, y, z)];
         const in0 = v0 < 0;
 
-        // X-edge: (x, y, z) -> (x+1, y, z)
-        if (x < gx - 2) {
+        if (x < gx - 1) {
           const in1 = grid[idx3(x + 1, y, z)] < 0;
           if (in0 !== in1) {
             emitQuad(
@@ -691,8 +819,7 @@ function extractSurfaceNets(
           }
         }
 
-        // Y-edge: (x, y, z) -> (x, y+1, z)
-        if (y < gy - 2) {
+        if (y < gy - 1) {
           const in1 = grid[idx3(x, y + 1, z)] < 0;
           if (in0 !== in1) {
             emitQuad(
@@ -705,8 +832,7 @@ function extractSurfaceNets(
           }
         }
 
-        // Z-edge: (x, y, z) -> (x, y, z+1)
-        if (z < gz - 2) {
+        if (z < gz - 1) {
           const in1 = grid[idx3(x, y, z + 1)] < 0;
           if (in0 !== in1) {
             emitQuad(
@@ -722,12 +848,9 @@ function extractSurfaceNets(
     }
   }
 
-  return { vertices, indices };
+  return { vertices, indices, quads };
 }
 
-/**
- * Taubin (λ = 0.5, μ = -0.53) smoothing: eliminates voxel faceting without shrinking volume.
- */
 function taubinSmoothMesh(vertices: number[], indices: number[], iterations: number): void {
   const vCount = vertices.length / 3;
   const adj: number[][] = Array.from({ length: vCount }, () => []);

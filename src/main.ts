@@ -16,6 +16,11 @@ import {
   estimateBoxProportions,
 } from './perspectiveBox';
 import { StudioViewport } from './sceneManager';
+import {
+  areFingerprintsDuplicate,
+  classifyMultiViewPhotos,
+  computePhotoFingerprint,
+} from './viewClassifier';
 import type {
   BgCutMode,
   BoxCagePoints,
@@ -71,11 +76,11 @@ const state: StudioState = {
   boxCage: defaultBoxCage('right'),
   boxAutoProportioned: false,
   materialPreset: 'original',
-  surfaceDetail: 0.35,
+  surfaceDetail: 0.05,
   autoSideColor: true,
   sideColor: '#e2e8f0',
-  roughness: 0.32,
-  metalness: 0.12,
+  roughness: 0.78,
+  metalness: 0.0,
   lightPreset: 'studio',
 };
 
@@ -181,7 +186,12 @@ function getActivePhoto(): PhotoItem {
   return photos.find((p) => p.id === activePhotoId) || photos[0];
 }
 
-function makePhotoItem(name: string, canvas: HTMLCanvasElement, role: PhotoRole): PhotoItem {
+function makePhotoItem(
+  name: string,
+  canvas: HTMLCanvasElement,
+  role: PhotoRole,
+  fingerprint?: Uint8Array
+): PhotoItem {
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = 72;
   thumbCanvas.height = 72;
@@ -200,8 +210,53 @@ function makePhotoItem(name: string, canvas: HTMLCanvasElement, role: PhotoRole)
     role,
     rawCanvas: canvas,
     thumbUrl: thumbCanvas.toDataURL('image/png'),
+    fingerprint: fingerprint || computePhotoFingerprint(canvas),
     cage,
   };
+}
+
+/**
+ * Runs 3D orthogonal silhouette analysis across all uploaded photos to assign
+ * Front, Back, Right, Left, Top, Bottom roles and compute true 3D physical proportions (W : H : D)!
+ */
+function autoClassifyAndProportionMultiView(): void {
+  if (photos.length < 2) return;
+  const procMap = new Map<string, ProcessedImage2D>();
+  for (const p of photos) {
+    procMap.set(
+      p.id,
+      processImage2D(p.rawCanvas, {
+        bgCutMode: state.bgCutMode,
+        bgTolerance: state.bgTolerance,
+        edgeErode: state.edgeErode,
+        fillConvexHull: state.fillConvexHull,
+        invertMask: state.invertMask,
+      })
+    );
+  }
+  const analysis = classifyMultiViewPhotos(photos, procMap);
+  for (const p of photos) {
+    const r = analysis.roles.get(p.id);
+    if (r) p.role = r;
+  }
+
+  // Derive true 3D height & depth from current widthCm using orthogonal aspect ratios!
+  const baseW = Math.max(2, state.widthCm || 20);
+  const wToH = Math.max(0.15, Math.min(8, analysis.widthToHeight));
+  const dToH = Math.max(0.15, Math.min(8, analysis.depthToHeight));
+  const newH = Math.max(1, Number((baseW / wToH).toFixed(1)));
+  const newD = Math.max(1, Number(((baseW / wToH) * dToH).toFixed(1)));
+
+  state.heightCm = newH;
+  state.depthCm = newD;
+  dimHeightInput.value = String(newH);
+  dimDepthInput.value = String(newD);
+
+  // Set active preview to the detected Front photo for intuitive editing
+  const frontPhoto = photos.find((p) => p.role === 'front') || photos[0];
+  activePhotoId = frontPhoto.id;
+  processedImage = procMap.get(activePhotoId) || null;
+  renderPhotoGallery();
 }
 
 /**
@@ -504,36 +559,47 @@ async function handleImageFiles(fileList: FileList | File[], replaceSample = tru
     }
 
     let firstAddedId = '';
+    let skippedDuplicates = 0;
+
     for (const file of validFiles) {
       const canvas = await loadFileToCanvas(file);
+      const fp = computePhotoFingerprint(canvas);
+      if (photos.some((existing) => areFingerprintsDuplicate(existing.fingerprint, fp))) {
+        skippedDuplicates++;
+        continue;
+      }
       const role = inferRoleForNewPhoto(photos.length, totalAfter);
-      const item = makePhotoItem(file.name, canvas, role);
+      const item = makePhotoItem(file.name, canvas, role, fp);
       photos.push(item);
       if (!firstAddedId) firstAddedId = item.id;
     }
 
+    if (photos.length === 0) {
+      showToast('Essa foto já está adicionada ao objeto.');
+      return;
+    }
+
     activePhotoId = firstAddedId || photos[0].id;
     syncActivePhotoBoxUI();
-    renderPhotoGallery();
 
+    // When 2+ photos are present, auto-classify orthogonal views & true 3D proportions!
+    if (photos.length >= 2 && state.mode !== 'photoBox') {
+      autoClassifyAndProportionMultiView();
+      if (state.mode === 'extrude' || state.mode === 'relief') {
+        switchMode('multiView');
+      } else {
+        rebuildAll(false, true);
+      }
+      const dupNote =
+        skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicada ignorada)` : '';
+      showToast(`Volume 3D criado combinando ${photos.length} vistas automaticamente!${dupNote}`);
+      return;
+    }
+
+    renderPhotoGallery();
     const active = getActivePhoto();
     const aspect = active.rawCanvas.width / active.rawCanvas.height;
     state.imageAspect = aspect;
-
-    // Automatically switch to Multi-Photo 3D Volume mode when 2+ photos are present
-    // and user was in single-photo Extrude or Relief!
-    if (photos.length >= 2 && (state.mode === 'extrude' || state.mode === 'relief')) {
-      state.heightCm = Math.max(1, Number((state.widthCm / aspect).toFixed(1)));
-      state.depthCm = state.widthCm;
-      dimHeightInput.value = String(state.heightCm);
-      dimDepthInput.value = String(state.depthCm);
-      rebuildAll(true, false);
-      switchMode('multiView');
-      showToast(
-        `Volume 3D Multi-Foto ativado: combinando todas as ${photos.length} fotos no objeto 3D!`
-      );
-      return;
-    }
 
     if (state.mode === 'photoBox') {
       applyBoxAutoProportions();
@@ -693,6 +759,11 @@ mvSmoothInput.addEventListener('input', () => {
   mvSmoothVal.textContent = String(state.multiViewSmooth);
   scheduleRebuild(false);
 });
+document.getElementById('btn-autoclassify-views')!.addEventListener('click', () => {
+  autoClassifyAndProportionMultiView();
+  rebuildAll(false, true);
+  showToast(`Vistas e proporção 3D detectadas para ${photos.length} fotos!`);
+});
 document.getElementById('btn-distribute-angles')!.addEventListener('click', () => {
   distributeAngles360();
   showToast(`Ângulos 360° distribuídos entre as ${photos.length} fotos!`);
@@ -779,30 +850,38 @@ lockAspectInput.addEventListener('change', () => {
   state.lockAspect = lockAspectInput.checked;
 });
 dimWidthInput.addEventListener('input', () => {
+  const prevW = state.widthCm || 1;
   const val = Math.max(1, Math.min(500, Number(dimWidthInput.value) || 1));
   state.widthCm = val;
-  if (
-    state.lockAspect &&
-    state.mode !== 'lathe' &&
-    state.mode !== 'photoBox' &&
-    state.mode !== 'multiView'
-  ) {
-    state.heightCm = Math.max(1, Number((val / state.imageAspect).toFixed(1)));
-    dimHeightInput.value = String(state.heightCm);
+  if (state.lockAspect) {
+    if (state.mode === 'multiView' || state.mode === 'photoBox') {
+      const ratio = val / prevW;
+      state.heightCm = Math.max(0.5, Number((state.heightCm * ratio).toFixed(1)));
+      state.depthCm = Math.max(0.5, Number((state.depthCm * ratio).toFixed(1)));
+      dimHeightInput.value = String(state.heightCm);
+      dimDepthInput.value = String(state.depthCm);
+    } else if (state.mode !== 'lathe') {
+      state.heightCm = Math.max(1, Number((val / state.imageAspect).toFixed(1)));
+      dimHeightInput.value = String(state.heightCm);
+    }
   }
   scheduleRebuild(false);
 });
 dimHeightInput.addEventListener('input', () => {
+  const prevH = state.heightCm || 1;
   const val = Math.max(1, Math.min(500, Number(dimHeightInput.value) || 1));
   state.heightCm = val;
-  if (
-    state.lockAspect &&
-    state.mode !== 'lathe' &&
-    state.mode !== 'photoBox' &&
-    state.mode !== 'multiView'
-  ) {
-    state.widthCm = Math.max(1, Number((val * state.imageAspect).toFixed(1)));
-    dimWidthInput.value = String(state.widthCm);
+  if (state.lockAspect) {
+    if (state.mode === 'multiView' || state.mode === 'photoBox') {
+      const ratio = val / prevH;
+      state.widthCm = Math.max(0.5, Number((state.widthCm * ratio).toFixed(1)));
+      state.depthCm = Math.max(0.5, Number((state.depthCm * ratio).toFixed(1)));
+      dimWidthInput.value = String(state.widthCm);
+      dimDepthInput.value = String(state.depthCm);
+    } else if (state.mode !== 'lathe') {
+      state.widthCm = Math.max(1, Number((val * state.imageAspect).toFixed(1)));
+      dimWidthInput.value = String(state.widthCm);
+    }
   }
   scheduleRebuild(false);
 });
@@ -859,8 +938,8 @@ document.querySelectorAll<HTMLButtonElement>('[data-mat]').forEach((btn) => {
       b.classList.toggle('is-active', b === btn);
     });
     if (preset === 'original') {
-      state.roughness = 0.32;
-      state.metalness = 0.12;
+      state.roughness = 0.78;
+      state.metalness = 0.0;
     } else if (preset === 'matte') {
       state.roughness = 0.88;
       state.metalness = 0.0;

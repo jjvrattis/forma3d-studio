@@ -39,6 +39,7 @@ export interface PhotoItem {
   role: PhotoRole;
   rawCanvas: HTMLCanvasElement;
   thumbUrl: string;
+  fingerprint: Uint8Array;
   cage: BoxCagePoints;
 }
 

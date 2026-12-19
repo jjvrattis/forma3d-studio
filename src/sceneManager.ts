@@ -40,8 +40,9 @@ export class StudioViewport {
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    // Khronos PBR Neutral tone mapping preserves true darks (deep matte black) and true product colors without gray washout
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.host.appendChild(this.renderer.domElement);
@@ -67,10 +68,10 @@ export class StudioViewport {
     this.envRT = this.pmrem.fromScene(new RoomEnvironment(), 0.035);
     this.scene.environment = this.envRT.texture;
 
-    // 3-Point Studio Lighting Rig + Hemisphere Ambient
-    this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.65);
+    // Balanced photo-faithful 3-Point Studio Lighting Rig (preserves deep darks without white glare haze)
+    this.hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x0b0f19, 0.95);
 
-    this.keyLight = new THREE.DirectionalLight(0xfffaf2, 1.75);
+    this.keyLight = new THREE.DirectionalLight(0xfffdf8, 1.05);
     this.keyLight.position.set(1.3, 2.1, 1.6);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(1024, 1024);
@@ -84,10 +85,10 @@ export class StudioViewport {
     this.keyLight.shadow.bias = -0.0004;
     this.keyLight.shadow.normalBias = 0.008;
 
-    this.fillLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+    this.fillLight = new THREE.DirectionalLight(0xcbd5e1, 0.38);
     this.fillLight.position.set(-1.5, 0.9, 0.9);
 
-    this.rimLight = new THREE.DirectionalLight(0xc7d2fe, 0.95);
+    this.rimLight = new THREE.DirectionalLight(0xc7d2fe, 0.32);
     this.rimLight.position.set(-0.6, 1.4, -1.8);
 
     this.scene.add(this.hemiLight, this.keyLight, this.fillLight, this.rimLight);
@@ -255,14 +256,14 @@ export class StudioViewport {
 
   public setLightPreset(preset: LightPreset): void {
     if (preset === 'studio') {
-      this.hemiLight.intensity = 0.65;
-      this.keyLight.color.set(0xfffaf2);
-      this.keyLight.intensity = 1.75;
-      this.fillLight.color.set(0x93c5fd);
-      this.fillLight.intensity = 0.65;
+      this.hemiLight.intensity = 0.95;
+      this.keyLight.color.set(0xfffdf8);
+      this.keyLight.intensity = 1.05;
+      this.fillLight.color.set(0xcbd5e1);
+      this.fillLight.intensity = 0.38;
       this.rimLight.color.set(0xc7d2fe);
-      this.rimLight.intensity = 0.95;
-      this.renderer.toneMappingExposure = 1.08;
+      this.rimLight.intensity = 0.32;
+      this.renderer.toneMappingExposure = 1.0;
     } else if (preset === 'daylight') {
       this.hemiLight.intensity = 1.0;
       this.keyLight.color.set(0xfff7ed);

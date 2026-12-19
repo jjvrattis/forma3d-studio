@@ -27,7 +27,7 @@ export function build3DObject(
   const depthM = Math.max(0.002, state.depthCm / 100);
 
   const effectiveSideColor = state.autoSideColor ? processed.dominantEdgeHex : state.sideColor;
-  const bumpScale = state.surfaceDetail * 0.0035;
+  const bumpScale = state.surfaceDetail * 0.0012;
 
   const extraTextures: THREE.Texture[] = [];
   const makeTex = (
@@ -62,7 +62,7 @@ export function build3DObject(
       bumpScale,
       roughness: state.roughness,
       metalness: state.metalness,
-      envMapIntensity: 0.92,
+      envMapIntensity: 0.14,
       side: THREE.FrontSide,
     });
     materials.push(m);
@@ -77,7 +77,7 @@ export function build3DObject(
     color: new THREE.Color(effectiveSideColor),
     roughness: state.roughness,
     metalness: state.metalness,
-    envMapIntensity: 0.9,
+    envMapIntensity: 0.14,
   });
   materials.push(sideMat);
 
@@ -132,7 +132,7 @@ export function build3DObject(
       bumpScale,
       roughness: state.roughness,
       metalness: state.metalness,
-      envMapIntensity: 0.95,
+      envMapIntensity: 0.14,
     });
     materials.push(mvMat);
 

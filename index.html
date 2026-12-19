@@ -219,9 +219,14 @@
                 </div>
                 <input type="range" id="mv-smooth" min="0" max="5" step="1" value="3" />
               </div>
-              <button type="button" id="btn-distribute-angles" class="chip-btn">
-                🔄 Distribuir fotos em 360° automaticamente
-              </button>
+              <div class="preset-grid">
+                <button type="button" id="btn-autoclassify-views" class="chip-btn">
+                  🧠 Auto-detectar vistas
+                </button>
+                <button type="button" id="btn-distribute-angles" class="chip-btn">
+                  🔄 Giro 360° uniforme
+                </button>
+              </div>
             </div>
 
             <div class="control-stack" id="mode-controls-extrude">
@@ -330,23 +335,23 @@
               <div class="slider-row">
                 <div class="slider-label">
                   <label for="mat-detail">Micro-relevo da textura (Nitidez PBR)</label>
-                  <output id="mat-detail-val" for="mat-detail">0.35</output>
+                  <output id="mat-detail-val" for="mat-detail">0.05</output>
                 </div>
-                <input type="range" id="mat-detail" min="0" max="1" step="0.05" value="0.35" />
+                <input type="range" id="mat-detail" min="0" max="1" step="0.04" value="0.05" />
               </div>
               <div class="slider-row">
                 <div class="slider-label">
                   <label for="mat-roughness">Rugosidade</label>
-                  <output id="mat-roughness-val" for="mat-roughness">0.35</output>
+                  <output id="mat-roughness-val" for="mat-roughness">0.78</output>
                 </div>
-                <input type="range" id="mat-roughness" min="0.05" max="1" step="0.05" value="0.35" />
+                <input type="range" id="mat-roughness" min="0.05" max="1" step="0.05" value="0.78" />
               </div>
               <div class="slider-row">
                 <div class="slider-label">
                   <label for="mat-metalness">Metalicidade</label>
-                  <output id="mat-metalness-val" for="mat-metalness">0.15</output>
+                  <output id="mat-metalness-val" for="mat-metalness">0.00</output>
                 </div>
-                <input type="range" id="mat-metalness" min="0" max="1" step="0.05" value="0.15" />
+                <input type="range" id="mat-metalness" min="0" max="1" step="0.05" value="0" />
               </div>
 
               <div class="slider-row">
