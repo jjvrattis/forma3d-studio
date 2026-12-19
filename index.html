@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Cpath d='M16 5l9 11-9 11-9-11z' fill='%23fff'/%3E%3C/svg%3E" />
+    <title>Forma3D Studio — 2D para 3D Leve na Web + AR em Tamanho Real</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">◆</span>
+          <div>
+            <strong class="brand-title">Forma3D Studio</strong>
+            <span class="brand-sub">2D → 3D • Export Web • AR Tamanho Real</span>
+          </div>
+        </div>
+
+        <nav class="mode-tabs" aria-label="Modo de conversão 2D para 3D">
+          <button type="button" class="mode-btn is-active" data-mode="extrude" aria-pressed="true">
+            Extrusão 3D
+          </button>
+          <button type="button" class="mode-btn" data-mode="photoBox" aria-pressed="false">
+            Caixa 3D (Foto)
+          </button>
+          <button type="button" class="mode-btn" data-mode="relief" aria-pressed="false">
+            Relevo 2.5D
+          </button>
+          <button type="button" class="mode-btn" data-mode="lathe" aria-pressed="false">
+            Revolução 360°
+          </button>
+          <button type="button" class="mode-btn" data-mode="display" aria-pressed="false">
+            Display
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <label class="eco-toggle" title="Reduz resolução do canvas para não travar PCs leves">
+            <input type="checkbox" id="eco-mode" checked />
+            <span>Modo Leve</span>
+          </label>
+          <button type="button" id="open-ar-btn" class="btn btn-secondary">
+            📷 Câmera / Tamanho Real
+          </button>
+          <button type="button" id="open-export-btn" class="btn btn-primary">
+            ⬇ Exportar Web
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Left Sidebar: 2D Input -->
+        <aside class="panel panel-left" aria-label="Entrada de imagem 2D">
+          <section class="panel-section">
+            <div class="section-header">
+              <h2 class="section-title">1. Fotos 2D do Objeto</h2>
+              <span id="photo-count" class="badge-muted">1 foto</span>
+            </div>
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Arraste uma ou várias fotos 2D ou clique para adicionar">
+              <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple hidden />
+              <div class="dropzone-icon" aria-hidden="true">⬆</div>
+              <p class="dropzone-title">Arraste 1 ou várias fotos aqui</p>
+              <p class="dropzone-hint">Suba quantas fotos quiser • Frente, verso, lados, 360°</p>
+            </div>
+
+            <div class="photo-gallery-bar">
+              <button type="button" id="btn-add-photos" class="btn btn-secondary btn-sm">+ Adicionar fotos</button>
+              <button type="button" id="btn-clear-photos" class="btn btn-secondary btn-sm" hidden>Limpar extras</button>
+            </div>
+
+            <div id="photo-list" class="photo-list" aria-label="Fotos adicionadas ao objeto"></div>
+
+            <div class="preset-block">
+              <span class="mini-label">Ou teste com um exemplo:</span>
+              <div class="preset-grid">
+                <button type="button" class="chip-btn" data-sample="star">★ Logo 2D</button>
+                <button type="button" class="chip-btn" data-sample="bottle">🍾 Garrafa</button>
+                <button type="button" class="chip-btn" data-sample="emblem">🛡 Relevo</button>
+                <button type="button" class="chip-btn" data-sample="poster">🖼 Produto</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-header">
+              <h2 class="section-title">Prévia &amp; Recorte 2D</h2>
+              <span id="img-dims" class="badge-muted">—</span>
+            </div>
+            <div class="preview-box">
+              <canvas id="preview-2d" width="240" height="240" aria-label="Prévia da imagem 2D processada"></canvas>
+            </div>
+
+            <div class="control-stack">
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="bg-cut-mode">Recorte de fundo</label>
+                </div>
+                <select id="bg-cut-mode" class="select-input">
+                  <option value="border" selected>Só fundo externo (protege branco interno)</option>
+                  <option value="none">Não recortar (manter branco / imagem inteira)</option>
+                  <option value="global">Recortar fundo + furos internos (ex: letra O)</option>
+                </select>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="bg-tolerance">Tolerância do recorte</label>
+                  <output id="bg-tolerance-val" for="bg-tolerance">24</output>
+                </div>
+                <input type="range" id="bg-tolerance" min="4" max="100" value="24" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="edge-erode">Limpar borda branca (antihalo)</label>
+                  <output id="edge-erode-val" for="edge-erode">1 px</output>
+                </div>
+                <input type="range" id="edge-erode" min="0" max="4" step="1" value="1" />
+              </div>
+
+              <label class="check-row" title="Fecha cantos e laterais brancas que encostam no fundo branco (ideal para caixas, embalagens e cartões)">
+                <input type="checkbox" id="fill-convex" />
+                <span>Fechar áreas brancas externas (Fecho Convexo)</span>
+              </label>
+
+              <label class="check-row">
+                <input type="checkbox" id="invert-mask" />
+                <span>Inverter recorte / máscara</span>
+              </label>
+            </div>
+          </section>
+        </aside>
+
+        <!-- Center: 3D Viewport -->
+        <section class="viewport-wrap" aria-label="Visualização 3D interativa">
+          <div id="viewport-canvas-host" class="viewport-host"></div>
+
+          <div class="viewport-hud-top">
+            <div class="scale-pill" id="scale-readout" aria-live="polite">
+              20.0 × 20.0 × 3.0 cm
+            </div>
+            <div class="viewport-tools">
+              <button type="button" id="btn-reset-cam" class="icon-btn" title="Centralizar câmera">⌖ Centralizar</button>
+              <button type="button" id="btn-autorotate" class="icon-btn" aria-pressed="false" title="Girar automaticamente">↻ Girar</button>
+              <button type="button" id="btn-wireframe" class="icon-btn" aria-pressed="false" title="Ver malha wireframe">▦ Malha</button>
+              <button type="button" id="btn-grid" class="icon-btn is-active" aria-pressed="true" title="Grade de escala real (10 cm)">⊞ Grade 10cm</button>
+            </div>
+          </div>
+
+          <div class="viewport-hud-bottom">
+            <span id="mesh-stats" class="hud-stat">Pronto</span>
+            <span class="hud-hint">Arraste para girar • Scroll para zoom • Botão direito para mover</span>
+          </div>
+        </section>
+
+        <!-- Right Sidebar: 3D Properties & Real Size -->
+        <aside class="panel panel-right" aria-label="Propriedades do objeto 3D">
+          <section class="panel-section">
+            <div class="section-header">
+              <h2 class="section-title">2. Tamanho Real (cm)</h2>
+              <label class="lock-toggle" title="Manter proporção da imagem">
+                <input type="checkbox" id="lock-aspect" checked />
+                <span>🔒 Proporção</span>
+              </label>
+            </div>
+
+            <div class="dims-grid">
+              <label class="num-field">
+                <span>Largura (cm)</span>
+                <input type="number" id="dim-width" min="1" max="500" step="0.5" value="20" />
+              </label>
+              <label class="num-field">
+                <span>Altura (cm)</span>
+                <input type="number" id="dim-height" min="1" max="500" step="0.5" value="20" />
+              </label>
+              <label class="num-field">
+                <span>Profund. (cm)</span>
+                <input type="number" id="dim-depth" min="0.2" max="300" step="0.2" value="3" />
+              </label>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-label">
+                <label for="scale-ref">Referência de tamanho ao lado</label>
+              </div>
+              <select id="scale-ref" class="select-input">
+                <option value="none">Nenhuma</option>
+                <option value="card">Cartão de Crédito (8.5 × 5.4 cm)</option>
+                <option value="phone" selected>Smartphone (7.4 × 15.0 cm)</option>
+                <option value="can">Lata 350 ml (6.6 × 12.2 cm)</option>
+              </select>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="section-title">3. Forma 3D</h2>
+
+            <!-- Mode-specific controls -->
+            <div class="control-stack" id="mode-controls-extrude">
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="extrude-bevel">Chanfro / Borda (Bevel)</label>
+                  <output id="extrude-bevel-val" for="extrude-bevel">0.25 cm</output>
+                </div>
+                <input type="range" id="extrude-bevel" min="0" max="1.2" step="0.05" value="0.25" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="extrude-smooth">Suavização do contorno</label>
+                  <output id="extrude-smooth-val" for="extrude-smooth">2</output>
+                </div>
+                <input type="range" id="extrude-smooth" min="0" max="5" step="1" value="2" />
+              </div>
+            </div>
+
+            <div class="control-stack" id="mode-controls-photoBox" hidden>
+              <p class="helper-note">
+                <strong>Multi-foto + Perspectiva:</strong> use 1 ou 2 fotos em ângulo 3/4 (arraste os 7 pontos na Prévia 2D) ou suba fotos individuais para <strong>Frente, Verso, Laterais, Topo e Base</strong> na galeria à esquerda.
+              </p>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="box-view-side">Ângulo da foto selecionada</label>
+                </div>
+                <select id="box-view-side" class="select-input">
+                  <option value="right" selected>Lateral Direita visível (3/4 padrão)</option>
+                  <option value="left">Lateral Esquerda visível</option>
+                </select>
+              </div>
+              <div class="preset-grid">
+                <button type="button" id="btn-autodetect-box" class="chip-btn">✨ Auto-detectar cantos</button>
+                <button type="button" id="btn-autoscale-box" class="chip-btn">📐 Proporção da foto</button>
+              </div>
+            </div>
+
+            <div class="control-stack" id="mode-controls-relief" hidden>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="relief-res">Detalhe da malha</label>
+                  <output id="relief-res-val" for="relief-res">96 px</output>
+                </div>
+                <input type="range" id="relief-res" min="32" max="160" step="16" value="96" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="relief-blur">Suavizar relevo</label>
+                  <output id="relief-blur-val" for="relief-blur">1</output>
+                </div>
+                <input type="range" id="relief-blur" min="0" max="4" step="1" value="1" />
+              </div>
+              <label class="check-row">
+                <input type="checkbox" id="relief-invert" />
+                <span>Inverter alto / baixo relevo</span>
+              </label>
+            </div>
+
+            <div class="control-stack" id="mode-controls-lathe" hidden>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="lathe-segments">Segmentos 360°</label>
+                  <output id="lathe-segments-val" for="lathe-segments">40</output>
+                </div>
+                <input type="range" id="lathe-segments" min="12" max="72" step="4" value="40" />
+              </div>
+              <p class="helper-note">
+                Dica: suba 1 foto para girar 360° ou <strong>várias fotos</strong> ao redor do produto para costurar a textura panorâmica 360° automaticamente.
+              </p>
+            </div>
+
+            <div class="control-stack" id="mode-controls-display" hidden>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="display-style">Formato do Display</label>
+                </div>
+                <select id="display-style" class="select-input">
+                  <option value="frame">Quadro / Placa com Moldura</option>
+                  <option value="box">Embalagem / Caixa 3D (até 6 fotos)</option>
+                  <option value="stand">Placa Acrílica Arredondada (Frente/Verso)</option>
+                  <option value="prism">Prisma 3D Multi-Fotos (N lados)</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="section-title">4. Material &amp; Iluminação</h2>
+            <div class="preset-grid">
+              <button type="button" class="chip-btn is-active" data-mat="original">Original</button>
+              <button type="button" class="chip-btn" data-mat="matte">Fosco</button>
+              <button type="button" class="chip-btn" data-mat="glossy">Plástico</button>
+              <button type="button" class="chip-btn" data-mat="metal">Metálico</button>
+            </div>
+
+            <div class="control-stack">
+              <label class="check-row">
+                <input type="checkbox" id="auto-side-color" checked />
+                <span>Cor lateral automática da imagem</span>
+              </label>
+              <div class="color-row">
+                <label for="side-color">Cor lateral / base manual</label>
+                <input type="color" id="side-color" value="#e2e8f0" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="mat-roughness">Rugosidade</label>
+                  <output id="mat-roughness-val" for="mat-roughness">0.35</output>
+                </div>
+                <input type="range" id="mat-roughness" min="0.05" max="1" step="0.05" value="0.35" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="mat-metalness">Metalicidade</label>
+                  <output id="mat-metalness-val" for="mat-metalness">0.15</output>
+                </div>
+                <input type="range" id="mat-metalness" min="0" max="1" step="0.05" value="0.15" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-label">
+                  <label for="light-preset">Ambiente de Luz</label>
+                </div>
+                <select id="light-preset" class="select-input">
+                  <option value="studio">Estúdio Suave</option>
+                  <option value="daylight">Luz Natural</option>
+                  <option value="dramatic">Dramático / Contraste</option>
+                  <option value="neutral">Neutro Técnico</option>
+                </select>
+              </div>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Modal: Export for Websites -->
+    <dialog id="export-dialog" closedby="any" aria-labelledby="export-dialog-title">
+      <div class="dialog-inner">
+        <header class="dialog-header">
+          <h1 id="export-dialog-title">Exportar para Sites &amp; AR</h1>
+          <form method="dialog">
+            <button type="submit" class="icon-close" aria-label="Fechar janela de exportação">✕</button>
+          </form>
+        </header>
+
+        <div class="dialog-body">
+          <p class="dialog-lead" id="export-scale-summary">
+            Modelo pronto em escala física real (1 unidade = 1 metro no arquivo 3D).
+          </p>
+
+          <div class="export-actions-grid">
+            <button type="button" id="dl-glb-btn" class="export-card">
+              <strong>Baixar .GLB</strong>
+              <span>Padrão Web, Three.js, Shopify, Android AR</span>
+            </button>
+            <button type="button" id="dl-usdz-btn" class="export-card">
+              <strong>Baixar .USDZ</strong>
+              <span>AR nativo em tamanho real no iPhone / iPad</span>
+            </button>
+            <button type="button" id="dl-html-btn" class="export-card">
+              <strong>Baixar Página HTML Pronta</strong>
+              <span>Arquivo único com 3D + botão AR embutidos</span>
+            </button>
+            <button type="button" id="dl-png-btn" class="export-card">
+              <strong>Render .PNG Transparente</strong>
+              <span>Imagem pronta sem fundo para sites</span>
+            </button>
+          </div>
+
+          <div class="code-box">
+            <div class="code-header">
+              <span>Código Embed para colar no seu site (com AR em tamanho real)</span>
+              <button type="button" id="copy-embed-btn" class="btn btn-secondary btn-sm">Copiar HTML</button>
+            </div>
+            <pre><code id="embed-code"></code></pre>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Modal: Camera & Real-Size AR -->
+    <dialog id="ar-dialog" closedby="any" aria-labelledby="ar-dialog-title">
+      <div class="dialog-inner dialog-wide">
+        <header class="dialog-header">
+          <h1 id="ar-dialog-title">Ver em Tamanho Real (Câmera &amp; AR)</h1>
+          <form method="dialog">
+            <button type="submit" class="icon-close" aria-label="Fechar visualização de câmera">✕</button>
+          </form>
+        </header>
+
+        <div class="ar-tabs" role="tablist" aria-label="Modo de câmera">
+          <button type="button" role="tab" id="tab-modelviewer" aria-selected="true" class="ar-tab is-active">
+            📱 AR Real (Celular / Model-Viewer)
+          </button>
+          <button type="button" role="tab" id="tab-webcam" aria-selected="false" class="ar-tab">
+            📷 Câmera ao Vivo (PC / Navegador)
+          </button>
+        </div>
+
+        <div class="dialog-body">
+          <!-- Tab 1: Google Model-Viewer with Real-World Scale AR -->
+          <div id="panel-modelviewer" class="ar-panel">
+            <div class="mv-stage">
+              <model-viewer
+                id="ar-model-viewer"
+                alt="Objeto 3D em tamanho real"
+                camera-controls
+                touch-action="pan-y"
+                ar
+                ar-modes="webxr scene-viewer quick-look"
+                ar-scale="fixed"
+                shadow-intensity="1"
+                exposure="1"
+                environment-image="neutral"
+              >
+                <button slot="ar-button" class="mv-ar-btn">
+                  📐 Abrir Câmera AR (Tamanho Real)
+                </button>
+              </model-viewer>
+            </div>
+            <p class="helper-note" id="ar-mv-info">
+              No celular (Android Chrome ou iPhone Safari), toque em <strong>Abrir Câmera AR</strong> para posicionar o objeto no ambiente físico na medida exata configurada em cm (<code>ar-scale="fixed"</code>).
+            </p>
+          </div>
+
+          <!-- Tab 2: Live Camera Overlay (Webcam / Rear Camera) -->
+          <div id="panel-webcam" class="ar-panel" hidden>
+            <div class="cam-stage">
+              <video id="cam-video" autoplay playsinline muted></video>
+              <canvas id="cam-overlay"></canvas>
+              <div class="cam-hud">
+                <span id="cam-dims-badge" class="scale-pill">20 × 20 × 3 cm</span>
+                <span id="cam-status" class="badge-muted">Câmera desligada</span>
+              </div>
+              <div id="cam-error" class="cam-error" hidden></div>
+            </div>
+
+            <div class="cam-controls">
+              <button type="button" id="btn-start-cam" class="btn btn-primary">Ativar Câmera</button>
+              <button type="button" id="btn-flip-cam" class="btn btn-secondary">Trocar Câmera</button>
+              <div class="slider-row cam-slider">
+                <div class="slider-label">
+                  <label for="cam-distance">Distância simulada da câmera</label>
+                  <output id="cam-distance-val" for="cam-distance">60 cm</output>
+                </div>
+                <input type="range" id="cam-distance" min="25" max="200" step="5" value="60" />
+              </div>
+            </div>
+            <p class="helper-note">
+              Arraste sobre o vídeo para girar o objeto 3D. Ajuste a distância da câmera (cm) para estimar a proporção real sobre sua mesa ou mão.
+            </p>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
